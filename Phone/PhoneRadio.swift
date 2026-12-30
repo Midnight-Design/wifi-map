@@ -8,6 +8,8 @@ import UIKit
 final class PhoneRadio: Ears {
     @MainActor static let shared = PhoneRadio()
     let network: String? = nil, accessPoint: String? = nil
+    /// Kept up to date by `RouterWatch`.
+    var onWiFi = true
     let scanLasts = 0.0, cooldown = 0.0, hearsNeighbors = false
     /// The band the user says they are walking. It settles channel numbers that two bands share.
     var wanted: String?
@@ -158,6 +160,7 @@ final class RouterWatch {
                 guard case let .hostPort(.ipv4(a), _) = g else { return nil }
                 return a.rawValue.map(String.init).joined(separator: ".")
             }.first ?? p.availableInterfaces.lazy.compactMap { RouteTable.router(of: $0.name) }.first : nil
+            if let self, self.monitor != nil { MainActor.assumeIsolated { PhoneRadio.shared.onWiFi = p.status == .satisfied } }
             // Losing Wi-Fi keeps the old router, so the outage is recorded as dropouts.
             guard let self, self.monitor != nil, let r, r != self.current else { return }
             self.current = r; found(r)

@@ -48,7 +48,7 @@ struct ScanBar: View {
         switch fill.phase {
         case .filling: say("Scan started. Hold still.")
         case .saved: saves += 1; say("Spot saved")
-        case .failed: say("Scan not saved")
+        case .failed: if s.trouble == nil { say("Scan not saved") }   // the warning speaks for itself
         case .idle: break
         }
     }
