@@ -40,7 +40,7 @@ struct Controls: View {
                     Text("\(s.band) GHz, channel \(s.ch)" + (s.rtt.map { ", \(Int($0)) ms" } ?? "")).foregroundStyle(.secondary)
                 }
             }
-            Menu("More") { Button("Walks") { listing = true }; Button("How it works") { UserDefaults.standard.set(false, forKey: "guideSeen") }; Button("Print markers", action: walk.printMarkers); Button("Show files", action: walk.showFiles) }.menuStyle(.borderlessButton).fixedSize().foregroundStyle(.secondary)
+            Menu("More") { Button("Walks") { listing = true }; Button("How it works") { UserDefaults.standard.set(false, forKey: "guideSeen") }; Button("Print markers", action: walk.printMarkers); Button("Show files", action: walk.showFiles); Divider(); Text(Version.text) }.menuStyle(.borderlessButton).fixedSize().foregroundStyle(.secondary)
         }.padding(18)
         .sheet(isPresented: $listing) { WalkList(walk: walk, open: { walk.onSaved?($0); listing = false }, close: { listing = false }).frame(width: 460, height: 520) }
     }
