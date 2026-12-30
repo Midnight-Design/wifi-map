@@ -7,7 +7,7 @@ struct Home: View {
     @ObservedObject var walk: Walk
     @AppStorage("guideSeen") private var guideSeen = false
     @State private var confirm = false
-    @AppStorage("signalReady") private var signalReady = false
+    @AppStorage("autoStart") private var autoStart = PhoneRadio.AutoStart.unknown
     @AppStorage("signalOn") private var signalOn = true
     @Environment(\.scenePhase) private var scene
     @Environment(\.openURL) private var openURL
@@ -15,6 +15,7 @@ struct Home: View {
     /// not be on during that hop, or the phone would lose its place.
     @State private var pending: (() -> Void)?
     @State private var left = false
+    @State private var trying = false
     @State private var sheet: Sheet?
     @State private var next: Sheet?
     enum Sheet: Identifiable, Hashable { case map(UUID?), walks, signal, guide; var id: Self { self } }
@@ -24,6 +25,12 @@ struct Home: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text("WiFi Map").font(.largeTitle.bold())
                 status
+                if t.solo, signalOn, autoStart == .unknown || autoStart == .tried {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(autoStart == .unknown ? "Walks record lag and speed. For signal strength too, add a shortcut once." : "The signal shortcut did not start by itself. Tap below, then Start it. If you get stuck in Shortcuts, delete WiFi Map signal there and add it again.").foregroundStyle(.secondary)
+                        Button("Set up signal strength") { sheet = .signal }.buttonStyle(.bordered)
+                    }
+                }
                 if let m = t.message { Text(m).foregroundStyle(.secondary) }
                 if RoomCaptureSession.isSupported { VStack(alignment: .leading, spacing: 18) { scan }.disabled(t.waiting) } else { Text("Room scanning needs an iPhone Pro with LiDAR.").font(.headline) }
                 if t.hasMap {
@@ -58,13 +65,24 @@ struct Home: View {
 
     private func withSignal(_ go: @escaping () -> Void) {
         guard pending == nil else { return }
-        guard t.solo, signalReady, signalOn, !PhoneRadio.shared.live else { return go() }
+        guard t.solo, signalOn, autoStart == .works || autoStart == .worthTrying, !PhoneRadio.shared.live else { return go() }
         pending = go; left = false; PhoneRadio.shared.keepAlive()
+        if autoStart == .worthTrying { autoStart = .tried }
+        PhoneRadio.shared.beforeStart(); trying = true
         openURL(PhoneRadio.start) { if !$0 { resume() } }
         // In case the hop never happens.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !left { resume() } }
     }
-    private func resume() { guard let go = pending else { return }; pending = nil; go() }
+    private func resume() {
+        guard let go = pending else { return }
+        pending = nil; go()
+        guard trying else { return }
+        trying = false
+        Task { @MainActor in
+            for _ in 0..<20 where PhoneRadio.shared.verdict == nil { try? await Task.sleep(for: .seconds(1)) }
+            PhoneRadio.autoStart = PhoneRadio.shared.verdict ?? .tried
+        }
+    }
 
     private var status: some View {
         Label {
@@ -97,8 +115,8 @@ struct Home: View {
             if PhoneRadio.hasSix, walk.target != nil { Text("5 and 6 GHz share some channel numbers. On those, the app trusts this choice, so make sure you joined the right name.").font(.callout).foregroundStyle(.secondary) }
             Toggle("Speed tests", isOn: Binding(get: { walk.speed != .off }, set: { walk.speed = $0 ? .internet : .off }))
             if walk.speed != .off { Text("Downloads up to 100 MB at each stop, over Wi-Fi only.").font(.callout).foregroundStyle(.secondary) }
-            if signalReady { Toggle("Record signal strength", isOn: $signalOn) }
-            Button(signalReady ? "Signal strength setup" : "Set up signal strength") { sheet = .signal }
+            if autoStart != .unknown { Toggle("Record signal strength", isOn: $signalOn) }
+            if autoStart == .works || autoStart == .worthTrying || !signalOn { Button("Signal strength setup") { sheet = .signal } }
             Divider()
         }
     }
@@ -126,9 +144,11 @@ struct SignalSetup: View {
         "Add Record Wi-Fi Reading from WiFi Map. Fill RSSI, Channel Number and BSSID with those three results.",
         "Come back here and tap Start it. Allow what it asks, once.",
     ]
-    @AppStorage("signalReady") private var ready = false
+    @AppStorage("autoStart") private var autoStart = PhoneRadio.AutoStart.unknown
+    private var ready: Bool { autoStart == .works }
     @AppStorage("signalOn") private var on = true
     @State private var started = false
+    @State private var leftThere = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack { Text("Signal strength").font(.title2.bold()); Spacer(); Button("Done", action: close) }.padding(20)
@@ -142,12 +162,14 @@ struct SignalSetup: View {
                         steps(byHand)
                         Button("Open Shortcuts") { openURL(URL(string: "shortcuts://create-shortcut")!) }.buttonStyle(.borderedProminent)
                     }
-                    Button { started = true; on = true; PhoneRadio.shared.keepAlive(600); openURL(PhoneRadio.start) } label: { Text("Start it").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6) }.buttonStyle(.bordered)
+                    Button { started = true; leftThere = false; on = true; if ready { autoStart = .tried }; PhoneRadio.shared.beforeStart(); PhoneRadio.shared.keepAlive(600); openURL(PhoneRadio.start) } label: { Text("Start it").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6) }.buttonStyle(.bordered)
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         let live = PhoneRadio.shared.live
                         Label(live ? "Working: \(PhoneRadio.shared.last!.rssi) dBm" : "When it runs, the reading shows here.", systemImage: live ? "checkmark.circle.fill" : "circle.dotted").font(.headline).foregroundStyle(live ? .green : .secondary)
                     }
-                    Text(ready ? "All set. The app starts it before each walk. Shortcuts shows for a moment, then this app comes back." : "Once it works, the app starts it before each walk by itself.").font(.callout).foregroundStyle(.secondary)
+                    Text(ready ? "All set. The app starts it before each walk. Shortcuts shows for a moment, then this app comes back."
+                         : leftThere ? "It works, but it left you in Shortcuts. Delete WiFi Map signal there, then add it again here."
+                         : "Tap Start it once, even if it already runs. After that the app starts it before each walk by itself.").font(.callout).foregroundStyle(.secondary)
                     if file != nil { DisclosureGroup("Make it by hand instead") { steps(byHand).padding(.top, 12) } }
                 }.padding(.horizontal, 20).padding(.bottom, 24)
             }
@@ -155,8 +177,12 @@ struct SignalSetup: View {
         .sheet(isPresented: $adding) { if let file { ShareFile(file: file).presentationDetents([.medium, .large]) } }
         .onAppear { PhoneRadio.shared.keepAlive(600) }
         // Only once our own Start worked is it safe to start it unasked.
-        .onDisappear { if started, PhoneRadio.shared.live { ready = true } }
-        .task { while !ready, !Task.isCancelled { if started, PhoneRadio.shared.live { ready = true }; try? await Task.sleep(for: .seconds(1)) } }
+        .onDisappear { check() }
+        .task { while !Task.isCancelled { check(); try? await Task.sleep(for: .seconds(1)) } }
+    }
+    private func check() {
+        guard started, let v = PhoneRadio.shared.verdict else { return }
+        started = false; autoStart = v; leftThere = v == .tried
     }
     private func steps(_ list: [String]) -> some View {
         VStack(alignment: .leading, spacing: 16) {
