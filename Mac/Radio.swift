@@ -8,6 +8,7 @@ final class Radio: Ears, @unchecked Sendable {
     private let scanQueue = DispatchQueue(label: "scan")
     var network: String? { wifi?.ssid() }
     var accessPoint: String? { wifi?.bssid() }
+    var onWiFi: Bool { wifi.map { $0.wlanChannel() != nil && $0.rssiValue() != 0 } ?? false }
 
     static func band(_ b: CWChannelBand) -> String? {
         switch b { case .band2GHz: "2.4"; case .band5GHz: "5"; case .band6GHz: "6"; default: nil }

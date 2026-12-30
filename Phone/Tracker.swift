@@ -42,7 +42,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     @Published var light = false
     var spots: [[Float]] = []
     private(set) var liveWalls: [Surface] = []
-    private var roomStart = 0.0, scanTime = 0.0, roomTime = 0.0, lastTick = 0.0, lastDark = -99.0, lastDraft = 0.0, steady = 0.0
+    private(set) var roomStart = 0.0
+    private var scanTime = 0.0, roomTime = 0.0, lastTick = 0.0, lastDark = -99.0, lastDraft = 0.0, steady = 0.0
     private var lastMap: ARWorldMap?, mustFind = false
     private var seen: (t: Double, m: simd_float4x4)?, lastFrame = 0.0, lastSave = 0.0
     private var resume: (saved: SavedScan?, map: ARWorldMap, id: UUID)?
@@ -53,6 +54,13 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     /// A scan was cut short and can be continued.
     @Published var unfinished = false
     @Published var placed = false
+    /// Set while the Mac is away in the middle of recording, or before it saved. New each time, so each is felt once.
+    @Published var cut: UUID?
+    /// The phone lost its place in the middle of a scan, and must recognise a finished room to go on.
+    @Published var jumped = false
+    /// Metres from where the running scan began.
+    @Published var strayed: Float?
+    private var scanBegan: SIMD3<Float>?
     @Published var hint = ""
     @Published var busy: String?
     @Published var message: String?
@@ -110,7 +118,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         session.delegate = self
         link.onChange = { [weak self] up in
             guard let self else { return }
-            mac = up; if !up, !solo { state = WalkState() }
+            mac = up; if !up, !solo { cut = owesMac || mode != .home && (together || state.walking) ? UUID() : nil; state = WalkState() }; if up { cut = nil }
             joined = now
             if waiting, !solo, !up { finish(cancel: true); giveUp("The cable came out before the scan started. Try again.") }
             if up { greet() }; settle()
@@ -172,7 +180,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             if running != nil, mode == .home, let n = s.note, n.hasPrefix("Could not") { message = n }
             if solo || now - joined > 1 {
                 let left = owed.filter { $0.solo != solo || $0.session == running?.session }
-                if left.count < owed.count { owed = left; look(); settle() }
+                if left.count < owed.count { if message?.hasPrefix("Could not") == true { message = nil }; owed = left; look(); settle() }
             }
         case let .spots(p): spots = p
         case let .orb(p, rssi, _): orb(p.vec3, rssi)
@@ -222,6 +230,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     }
     private func giveUp(_ why: String?) { waiting = false; resume = nil; message = why; routers.stop(); recorder.ping(nil); settle() }
     /// Ends the recording now, or as soon as the cable is back.
+    private var owesMac: Bool { owed.contains { !$0.solo && !$0.cancel } }
     private func finish(cancel: Bool) { owed = owed.filter { $0.session != sitting } + [Owed(session: sitting, cancel: cancel, solo: solo)]; tell(.finish(session: sitting, cancel: cancel)) }
     func cancelScan() {
         if together { finish(cancel: true) }
@@ -256,7 +265,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     private func openScan() {
         mapTake += 1
         rooms = []; base = nil; replacing = nil; overlapping = nil; saveProblem = nil; checkpoint = nil; message = nil; aligned = false; fix = matrix_identity_float4x4
-        lastMap = nil; mustFind = false; seen = nil; oldRooms = 0; scanPaused = false; scanTime = 0; scanSeconds = 0; spots = []; mode = .scan
+        lastMap = nil; mustFind = false; jumped = false; seen = nil; oldRooms = 0; scanPaused = false; scanTime = 0; scanSeconds = 0; spots = []; mode = .scan
         // Rooms and maps are saved as they are made, so keep what was there in case of Cancel.
         before = read("rooms.json"); beforeMap = mapQueue.sync { try? Data(contentsOf: draftMap) }
         if let r = resume {
@@ -273,7 +282,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     private func endScan() { together = false; clock?.invalidate(); clock = nil; liveWalls = []; setLight(false) }
 
     private func startRoom() {
-        roomStart = now; roomTime = 0; roomSeconds = 0; liveWalls = []; found = ""; mustFind = false; message = nil; phase = .scanning
+        roomStart = now; roomTime = 0; roomSeconds = 0; liveWalls = []; found = ""; mustFind = false; jumped = false; saveProblem = nil; message = nil; phase = .scanning
         // Starting the camera switches the light off, so put it back.
         if light { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in if let self, light { setLight(true) } } }
     }
@@ -365,9 +374,9 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             nextRoom()
         }
     }
-    private func discard(since t: Double) {
+    private func discard(since t: Double, lost: Bool = false) {
         pending.removeAll { $0.t >= t }; history.removeAll { $0.t >= t }
-        if together { tell(.discard(since: t, session: sitting)) }
+        if together { tell(.discard(since: t, session: sitting, lost: lost)) }
         sendDraft()
     }
 
@@ -449,7 +458,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             if !(rooms.isEmpty && base == nil), (session.configuration as? ARWorldTrackingConfiguration)?.initialWorldMap == nil { return find() }
             steady = normal ? steady + dt : 0
             if steady > 1, rooms.isEmpty, base == nil { startRoom() }
-            else if steady > 1 { mustFind = false; seen = nil; phase = .between; message = "Found your place. Tap Next room when you are in it." }
+            else if steady > 1 { mustFind = false; jumped = false; seen = nil; phase = .between; message = "Found your place. Tap Next room when you are in it." }
         } else if phase == .steadying {
             steady = normal ? steady + dt : 0
             if steady > 0.7 { nextRoom() }
@@ -479,10 +488,10 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         lastFrame = f.timestamp
         guard stalled || (normal && gap < 3 && Placement.jumped(s.m, f.camera.transform, seconds: gap)) else { return }
         // Readings since the last good position may be misplaced.
-        discard(since: s.t); mustFind = true
+        discard(since: s.t, lost: true); mustFind = true
         if phase == .scanning || phase == .finishing {
             fail(stalled ? "The camera was interrupted, so the phone no longer knows where it is." : "The phone lost its place partway through this room.")
-        } else { find() }
+        } else { jumped = true; find() }
     }
 
     func finishHouse() async {
@@ -562,6 +571,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     var canUseMarkers: Bool { !markers.isEmpty }
 
     func goHome() {
+        // The Mac still has to save this walk, so the cable matters even after leaving.
+        cut = !mac && owesMac ? cut ?? UUID() : nil
         mode = .home; session.pause(); aligned = false; placed = false; UIApplication.shared.isIdleTimerDisabled = false
         routers.stop(); recorder.ping(nil); settle()
         // The recorder saves the walk a moment after it is told to end.
@@ -616,7 +627,18 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         let p = Pose(seq: seq, t: t, p: fix.apply(m.position), ok: ok)
         pending.append(p); history.append(p); if history.count > 36_000 { history.removeFirst(6_000) }
         if pending.count >= 3 { flush() }
+        stray(p)
         let warm = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue; if hot != warm { hot = warm }
+    }
+    private func stray(_ p: Pose) {
+        guard state.holdStill != nil else { scanBegan = nil; if strayed != nil { strayed = nil }; return }
+        guard p.ok else { if strayed != nil { strayed = nil }; return }
+        // The recorder began a moment before its word got here.
+        let since = state.scanFrom ?? p.t
+        let from = scanBegan ?? history.reversed().prefix { $0.t >= since }.last(where: \.ok)?.p.vec3 ?? p.p.vec3; scanBegan = from
+        // In steps, so the number does not flicker. Upwards, so it never looks nearer than it is.
+        let d = (simd_distance(from, p.p.vec3) * 20).rounded(.up) / 20
+        if strayed != d { strayed = d }
     }
     private func flush() { guard linked else { pending = []; return }; if !pending.isEmpty { tell(.poses(pending)); pending = [] } }
 

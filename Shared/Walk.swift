@@ -19,6 +19,8 @@ protocol Ears: AnyObject {
     var cooldown: Double { get }
     /// iOS never lets an app list the networks around it.
     var hearsNeighbors: Bool { get }
+    /// Whether this device is on Wi-Fi now.
+    var onWiFi: Bool { get }
     func read(_ p: (times: [Double], lost: Int)) -> LiveSample?
     func scan() async -> [Network]?
 }
@@ -56,6 +58,8 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var session: UUID?, combined = false
     /// A house from the phone that did not fit on the disk, tried again with every save.
     private var unsaved: House?
+    /// Readings that were thrown away are still on the disk, because writing failed.
+    private var leftover = false
     /// The house on the phone that is connected now.
     private var phoneHouse: UUID?
     /// The house as scanned so far, shown live but not saved.
@@ -65,11 +69,11 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var oldPath: [[Float]] = []
     /// Changes when a room is thrown away, so a scan that was running for it is ignored.
     private var take = 0
-    private var holdEnds = 0.0, stepBegan = 0.0
+    private var holdEnds = 0.0, stepBegan = 0.0, troubleEnds = 0.0
     /// Phone position for the dot on the map; nil when unknown.
     var onPosition: (([Float]?) -> Void)?
     private var pings: [Int: Double] = [:], pingID = 0
-    private var lastScan = -99.0, ticks = 0
+    private var lastScan = -99.0, ticks = 0, lastOnline = 0.0
     /// Set when tools/fake-phone.py stands in for the iPhone.
     private let testing = ProcessInfo.processInfo.environment["WIFIMAP_LOCAL"] != nil
     private var uptime: Double { ProcessInfo.processInfo.systemUptime }
@@ -171,10 +175,10 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         case let .house(h):
             draft = nil; phoneHouse = h.id; defer { share(h) }
             guard h != house else { return }
-            do { try library.save(h); house = library.house(); unsaved = nil; onSaved?(nil) } catch { unsaved = h; state.note = "Could not save the house: \(error.localizedDescription)" }
+            do { try library.save(h); house = library.house(); unsaved = nil; if survey == nil { saved() }; onSaved?(nil) } catch { unsaved = h; state.unsaved = true; state.note = "Could not save the house: \(error.localizedDescription)" }
         case let .poses(p): joiner.track.add(p); if let l = p.last { tracking = l.ok; onPosition?(l.ok ? l.p : nil) }
         case let .draft(h): draft = h; onSaved?(nil)
-        case let .discard(t, id): if session == id { discard(since: t) }
+        case let .discard(t, id, lost): if session == id { discard(since: t, lost: lost == true) }
         case let .accessPoint(a):
             var a = a; a.t = uptime
             survey?.aps.append(a)
@@ -200,7 +204,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         case .cancelWalk:
             guard let s = survey else { return }
             guard undo(s) else { return }
-            survey = nil; draft = nil; take += 1; pinger?.pause(false)
+            survey = nil; leftover = false; draft = nil; take += 1; pinger?.pause(false)
             state = WalkState(); state.note = "Scan cancelled."; push(); onSaved?(nil)
         case .pause, .resume:
             guard survey != nil else { return }
@@ -231,10 +235,10 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
             : phoneAlone ? "The iPhone is recording by itself. End that walk on the phone first."
             : !namesAllowed && !testing ? "Allow location access so macOS shows network names."
             : names.isEmpty ? "Enter your Wi-Fi name." : nil
-        if let problem { state.note = problem; push(); return }
+        if let problem { if survey == nil { state.trouble = nil }; state.note = problem; push(); return }
         // Only now that the new recording is sure to start may the old one go.
         if let s = survey {
-            if resumes { settle(); guard save() else { push(); return } } else { guard undo(s) else { return }; draft = nil }
+            if resumes { settle(); guard save() else { push(); return } } else { guard undo(s) else { return }; draft = nil; leftover = false }
             survey = nil
         }
         var j = Joiner(); j.clock = joiner.clock; if solo { j.offset = .zero }; take += 1; joiner = j
@@ -253,19 +257,23 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         } else { oldPath = [] }
         // Access points stay put between walks unless marked again.
         if newHouse == nil { survey!.aps = library.walks(of: house!).first { !$0.aps.isEmpty }?.aps.map { AccessPoint(name: $0.name, p: $0.p) } ?? [] }
-        state = WalkState(); state.walking = true; state.note = newHouse == nil ? solo ? "Walk slowly. Stop in each room to test the speed." : "Walk slowly. Stop in each room to scan." : "Recording Wi-Fi while you scan the house."
+        lastOnline = uptime; state = WalkState(); state.walking = true; state.note = newHouse == nil ? solo ? "Walk slowly. Stop in each room to test the speed." : "Walk slowly. Stop in each room to scan." : "Recording Wi-Fi while you scan the house."
         push(); sendSpots()
     }
 
     private func sendSpots() { link.send(.spots(survey?.stops.map(\.p) ?? [])) }
 
-    private func discard(since phone: Double) {
+    private func discard(since phone: Double, lost: Bool) {
         guard survey != nil, let cut = joiner.discard(since: phone) else { return }
+        let cutShort = state.holdStill != nil
         take += 1; state.holdStill = nil; state.scanned = nil; pinger?.pause(state.paused)
         let had = (survey!.live.count, survey!.stops.count)
         survey!.discard(since: cut); survey!.path = oldPath + joiner.track.path(step: 0.25)
         state.note = "Threw away \(had.0 - survey!.live.count) readings and \(had.1 - survey!.stops.count) scans from that room."
-        do { try library.save(survey!); onSaved?(survey!.id) } catch { state.note = "Could not save: \(error.localizedDescription)" }
+        // Redoing a room is the user's choice, and settles whatever was missed in it.
+        if !lost { state.trouble = nil }
+        else if cutShort || had.1 > survey!.stops.count { missed("The phone lost its place. Once it finds it, go back to that spot and \(solo ? "test" : "scan") again.") }
+        do { try library.save(survey!); leftover = false; state.unsaved = unsaved == nil ? nil : true; onSaved?(survey!.id) } catch { leftover = true; state.unsaved = true; state.note = "Could not save: \(error.localizedDescription)" }
         push(); sendSpots()
     }
 
@@ -277,9 +285,10 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         let d = joiner.dropped
         let keep = survey!.live.count + survey!.stops.count > 0, homeless = survey!.house != house?.id
         if keep, !solo, let s = survey, s.house == phoneHouse { link.send(.walk(s)) }
-        survey = nil; state.walking = false
+        survey = nil; leftover = false; state.walking = false; state.offline = nil; state.trouble = nil
+        if !keep { warn("Nothing was recorded.", "The phone never knew where it was\(solo ? ", or it was not on Wi-Fi" : ""). Do this walk again.") }
         if state.paused { state.paused = false; pinger?.pause(false) }
-        state.note = !keep ? "Nothing was recorded: the phone never had a position\(solo ? ", or it was not on Wi-Fi" : "")."
+        state.note = !keep ? nil
             : homeless ? "Saved, but the house scan was not finished, so there is no map for this walk."
             : d > 40 ? "Saved. \(d) readings were skipped because the phone lost its place." : "Saved."
         push()
@@ -293,11 +302,15 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         survey?.path = oldPath + joiner.track.path(step: 0.25)
     }
 
+    /// The warning goes away by itself. Nobody should have to tap it while carrying a laptop.
+    private func warn(_ title: String, _ help: String) { state.note = nil; state.trouble = Trouble(title, help); troubleEnds = uptime + 6 }
+    private func missed(_ help: String) { warn(solo ? "Speed test missed. Try again." : "Scan missed. Try again.", help) }
+
     private func scanHere() async {
         guard survey != nil, state.holdStill == nil, !state.paused else { return }
         if solo, speed == .off { state.note = "Speed tests are off."; push(); return }
-        guard joiner.placed(since: uptime - 5) else { state.note = "The phone has lost its place. Look around slowly, then try again."; push(); return }
-        let begin = uptime, mine = take
+        guard joiner.placed(since: uptime - 5) else { missed("The phone lost its place. Look around slowly, then \(solo ? "test" : "scan") again here."); push(); return }
+        let begin = uptime, mine = take; state.trouble = nil; state.scanFrom = joiner.clock.offset.map { begin + $0 }
         holdEnds = uptime + radio.scanLasts + (speed == .off ? 0 : 3); state.holdLeft = Int(holdEnds - uptime)
         settle()
         let plan = ScanStep.plan([speed.lasts, radio.scanLasts, 0.8])
@@ -315,9 +328,9 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !stale else { return }
         pinger?.pause(state.paused)
         var saved = false
-        defer { if !stale { state.scanned = ScanResult(id: plan[0].id, saved: saved); state.holdStill = nil; state.scanReadyIn = cooling; push(); sendSpots() } }
-        if solo, down == nil { state.note = "The speed test did not work here. Check that Wi-Fi is on, then try again."; return }
-        guard let nets else { state.note = "macOS did not return a fresh scan. Try again in a few seconds."; return }
+        defer { if !stale { state.scanned = ScanResult(id: plan[0].id, saved: saved); state.holdStill = nil; push(); sendSpots() } }
+        if solo, down == nil { missed("It did not finish. Check that Wi-Fi is on, then test again here."); return }
+        guard let nets else { missed("The Mac heard nothing new. Stay here and scan again."); return }
         // Still busy until the scan has a place, so the walk cannot end without it.
         enter(2); state.holdStill = "Saving this spot"; holdEnds = uptime + 1; push()
         // Positions arrive a moment late, and tracking may need time to return. The scan is worth waiting for.
@@ -329,8 +342,8 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
             rest = joiner.rest(from: begin, to: end)
             if rest != .unknown { break }
         }
-        if rest == .moved { state.note = "You moved during the scan, so it was not saved. Try again."; return }
-        guard case let .at(spot) = rest else { state.note = "The phone could not find its place around this scan. Try again."; return }
+        if rest == .moved { missed("You moved during it. Stand still and \(solo ? "test" : "scan") again here."); return }
+        guard case let .at(spot) = rest else { missed("The phone lost its place. Hold it up, stay here and \(solo ? "test" : "scan") again."); return }
         survey?.stops.append(Stop(p: spot.array, nets: nets, down: down, bssid: through, t: begin))
         state.note = solo ? "Saved: \(Int(down ?? 0)) Mbps." : speed != .off && down == nil ? "Scan saved, but the speed test did not work. \(summary(nets, nil))" : "Scan saved. \(summary(nets, down))"
         saved = save()
@@ -345,26 +358,35 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         return parts.isEmpty ? "Your network was not heard here." : parts.joined(separator: ", ")
     }
 
+    /// A retry worked, so its error must not stay on screen.
+    private func saved() {
+        if state.unsaved == true, state.note?.hasPrefix("Could not save") == true { state.note = nil }
+        state.unsaved = nil
+    }
+
     @discardableResult private func save() -> Bool {
         do {
             if let h = unsaved { try library.save(h); unsaved = nil; house = library.house(); onSaved?(nil) }
-            guard let s = survey, !s.live.isEmpty || !s.stops.isEmpty else { return true }
-            try library.save(s); onSaved?(s.id); return true
-        } catch { state.note = "Could not save: \(error.localizedDescription) Nothing is lost yet. Free up space, then end the walk again."; return false }
+            guard let s = survey, leftover || !s.live.isEmpty || !s.stops.isEmpty else { saved(); return true }
+            try library.save(s); leftover = false; saved(); onSaved?(s.id); return true
+        } catch { state.unsaved = true; state.note = "Could not save: \(error.localizedDescription) Nothing is lost yet. Free up space, then end the walk again."; return false }
     }
 
     private var cooling: Int { max(0, Int((radio.cooldown - (uptime - lastScan)).rounded(.up))) }
     private func tick() {
         ticks += 1
+        if state.trouble != nil, uptime > troubleEnds { state.trouble = nil }
         if connected { pingID += 1; pings[pingID] = uptime; pings = pings.filter { $0.key > pingID - 10 }; link.send(.ping(id: pingID)) }
         if survey != nil, !state.paused { state.seconds += 1 }
-        guard state.holdStill == nil else { settle(); state.holdLeft = max(1, Int(holdEnds - uptime)); push(); return }
+        guard state.holdStill == nil else { lastOnline = uptime; settle(); state.holdLeft = max(1, Int(holdEnds - uptime)); push(); return }
         if survey == nil || state.paused { show(radio.read(pinger?.take() ?? ([], 0))) }
-        state.scanReadyIn = cooling
         if survey != nil {
             settle()
-            if ticks % 6 == 0 { save() }
+            if radio.onWiFi || state.paused { lastOnline = uptime }
+            let off = uptime - lastOnline > 5 ? true : nil; if state.offline != off { state.offline = off }
         }
+        // Also with no walk running, for a house that did not fit on the disk.
+        if survey != nil || unsaved != nil, ticks % 6 == 0 { save() }
         push()
     }
 
@@ -372,9 +394,13 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         if state.holdStill == nil { state.step = nil } else { state.step?.spent = uptime - stepBegan }
         state.samples = survey?.live.count ?? state.samples; state.stops = survey?.stops.count ?? state.stops
         if let l = survey?.live { state.counts = l.reduce(into: [:]) { if $1.rssi != nil { $0[$1.band, default: 0] += 1 } } }
+        state.scanReadyIn = cooling
         state.wanted = target; state.session = survey == nil ? nil : session
         state.rssi = signal?.rssi; state.band = signal?.rssi == nil ? nil : signal?.band; state.rtt = signal?.rtt
-        link.send(.state(state))
+        // An older app on the other device only shows the note. A newer error in it matters more.
+        var out = state
+        if out.note == nil, let t = out.trouble { out.note = t.words }
+        link.send(.state(out))
     }
 
     /// Changes when anything the map shows changes on disk. Nil while a scan is changing it in memory.

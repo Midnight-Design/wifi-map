@@ -10,6 +10,7 @@ struct WiFiMapPhoneApp: App {
     var body: some Scene {
         WindowGroup {
             Group { switch t.mode { case .home: Home(t: t, walk: t.recorder, map: map); case .scan: Scan(t: t); case .walk: WalkScreen(t: t) } }
+                .overlay(alignment: .top) { if t.mode == .home { ZStack(alignment: .top) { Color.clear; Warnings(t: t) }.padding(.horizontal).animation(.easeOut(duration: 0.5), value: t.state.trouble).allowsHitTesting(false) } }
                 .preferredColorScheme(.dark)
                 .onChange(of: t.mode) { _, m in if m != .home { map.drop() } }
         }
@@ -32,22 +33,23 @@ struct WalkScreen: View {
             VStack(spacing: 10) {
                 if t.linked { SignalLine(s: t.state) }
                 if t.state.walking { BandCounts(s: t.state) }
-                if t.solo { ClearBand(); MacWaiting(t: t) }
-                if t.state.holdStill != nil { HoldStill(s: t.state) }
+                if t.state.offline == true { OffWiFi() } else if t.solo { ClearBand() }
+                if t.solo { MacWaiting(t: t) }
+                if t.state.holdStill != nil { HoldStill(s: t.state); Strayed(t: t) }
                 else if !t.placed {
                     Text(t.hint.isEmpty ? "Finding your place" : t.hint).font(.headline).multilineTextAlignment(.center)
                     if t.canUseMarkers { Button("Use a printed marker instead") { t.useMarkers() }.buttonStyle(.bordered) }
                 }
                 if t.hot { Label("The phone is hot. Pause and let it cool.", systemImage: "thermometer.high") }
-                if let m = t.state.note ?? t.message { Text(m).font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary) }
+                if let m = t.state.remark ?? t.message { Text(m).font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary) }
                 if !t.linked { Label("Connect to your Mac with a cable", systemImage: "cable.connector") }
-                else if t.state.walking {
+                if t.linked, t.state.walking {
                     Text("\(clock(t.state.seconds)), \(t.state.samples) readings, \(t.state.stops) \(t.solo ? "speed test" : "scan")\(t.state.stops == 1 ? "" : "s")").monospacedDigit()
                     Button(t.state.paused ? "Resume" : "Pause") { t.setPaused(!t.state.paused) }.buttonStyle(.bordered).disabled(t.state.holdStill != nil)
                     if t.canScan { Big(t.solo ? "Test speed here" : t.state.scanReadyIn > 0 ? "Scan here (ready in \(t.state.scanReadyIn) s)" : "Scan here") { t.send(.scanHere) }.disabled(t.state.holdStill != nil || t.state.scanReadyIn > 0 || t.state.paused) }
                     HStack { Button("Mark access point") { naming = true }.disabled(!t.placed); Spacer(); Button("End walk") { t.send(.endWalk) }.disabled(t.state.holdStill != nil) }.buttonStyle(.bordered)
-                } else { Big("Start walk") { t.clearOrbs(); t.send(.startWalk) }.disabled(!t.placed) }
-            }.padding().background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state).padding(.horizontal, 16) }.padding()
+                } else if t.linked { Big("Start walk") { t.clearOrbs(); t.send(.startWalk) }.disabled(!t.placed) }
+            }.padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state).padding(.horizontal, 16) }.warnings(t).padding()
         }
         .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
         .overlay(alignment: .topLeading) { if !t.state.walking { Button("Done") { t.goHome() }.buttonStyle(.bordered).padding() } }

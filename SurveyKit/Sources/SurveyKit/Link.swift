@@ -16,7 +16,8 @@ public enum PhoneMessage: Codable, Sendable {
     /// `session` names this one recording.
     case startTogether(house: UUID, session: UUID)
     /// Throw away everything recorded since this phone time, because that room is being redone.
-    case discard(since: Double, session: UUID)
+    /// `lost` when the phone lost its place, not when the user chose to redo a room.
+    case discard(since: Double, session: UUID, lost: Bool? = nil)
     /// The house so far, for the live view. Nil when the scan is abandoned.
     case draft(House?)
     /// End or cancel this one recording, and no other. Repeated until the state shows it is over.
@@ -41,6 +42,16 @@ public enum MacMessage: Codable, Sendable {
     case names(house: UUID, [RoomLabel])
 }
 
+/// Something that cost data. Shown for a few seconds.
+public struct Trouble: Codable, Equatable, Sendable {
+    /// New each time, so the same trouble twice is noticed twice.
+    public var id = UUID()
+    public var title: String, help: String
+    public init(_ title: String, _ help: String) { self.title = title; self.help = help }
+    /// What an older app shows as its note.
+    public var words: String { "\(title) \(help)" }
+}
+
 public struct WalkState: Codable, Equatable, Sendable {
     public var walking = false
     /// Non-nil while the user must hold still.
@@ -51,6 +62,8 @@ public struct WalkState: Codable, Equatable, Sendable {
     /// Where the scan is. Optional, like everything added later, because an older app does not send it.
     public var step: ScanStep?
     public var scanned: ScanResult?
+    /// When the running or last scan began, on the phone's clock.
+    public var scanFrom: Double?
     /// Recording time, not counting pauses.
     public var seconds = 0
     public var rssi: Int?
@@ -66,6 +79,14 @@ public struct WalkState: Codable, Equatable, Sendable {
     /// Seconds until macOS will perform another real scan.
     public var scanReadyIn = 0
     public var note: String?
+    /// The note, unless it only repeats the warning. That is drawn on its own, so nothing moves when it fades.
+    public var remark: String? { note == trouble?.words ? nil : note }
+    /// A scan that was missed, or a walk that recorded nothing. Fields added here must be optional: the two apps can be different versions.
+    public var trouble: Trouble?
+    /// The last save failed, and it is still being tried.
+    public var unsaved: Bool?
+    /// The recording device has been off Wi-Fi for a few seconds.
+    public var offline: Bool?
     /// The recording in progress, so the phone never takes another walk for its own.
     public var session: UUID?
     /// The session whose request this state answers, so the phone cannot mistake a routine update for a reply.
