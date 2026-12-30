@@ -2,6 +2,10 @@
 <html lang="en"><head><meta charset="utf-8"><title>Wi-Fi Map</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="stylesheet" href="style.css">
+<script>
+  // The phone waits for this. Safari calls the page finished before app.js has even started.
+  window.mapReady = new Promise((done, fail) => { window.mapDrawn = done; addEventListener('error', fail); addEventListener('unhandledrejection', fail); }); window.mapReady.catch(() => {});
+</script>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script></head>
 <body>
 <canvas id="view" aria-label="3D house with Wi-Fi heat map"></canvas>
@@ -21,6 +25,7 @@
     <button id="moves" aria-pressed="true">Roaming points</button>
     <button id="path" aria-pressed="false">Walking path</button>
     <button id="stuff" aria-pressed="false">Furniture</button>
+    <button id="centre" aria-pressed="true">Turn around the center</button>
     <label class="slide">Space between floors<input id="spread" type="range" min="0" max="6" step="0.05" value="2.4"></label>
   </div></details>
   <div id="look" class="seg" role="group" aria-label="Look"></div>

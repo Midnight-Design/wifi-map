@@ -99,14 +99,34 @@ export function thin(points, size = 0.3) {
   return [...bins.values()].map(b => ({ x: b.x / b.n, z: b.z / b.n, v: b.v / b.n }));
 }
 
+/** Which side of every wall and door each reading is on, worked out once per set of readings. A line can only
+ *  cross a wall when its ends are on opposite sides, which rules out nearly all of them with one multiplication. */
+const known = new WeakMap();
+function sides(level, pts) {
+  let k = known.get(pts); if (k?.level === level) return k;
+  const lines = [...level.walls, ...level.gaps.filter(g => g.kind !== 'window')].map(({ a: [ax, az], b: [bx, bz] }) => ({ ax, az, bx, bz, ux: bx - ax, uz: bz - az })), n = lines.length;
+  k = { level, lines, walls: level.walls.length, of: new Float64Array(pts.length * n), here: new Float64Array(n) };
+  pts.forEach((p, i) => lines.forEach((s, j) => { k.of[i * n + j] = s.ux * (p.z - s.az) - s.uz * (p.x - s.ax); }));
+  known.set(pts, k); return k;
+}
+/** Whether the line between two points on opposite sides of a wall passes through it, not beside it. */
+const through = (s, px, pz, dx, dz) => (dx * (s.az - pz) - dz * (s.ax - px)) * (dx * (s.bz - pz) - dz * (s.bx - px)) < 0;
+
 /** Value and confidence (0 to 1) at a point, or null where nothing was measured near enough. */
 export function estimate(level, pts, x, z) {
+  const { lines, walls, of, here } = sides(level, pts), n = lines.length;
+  for (let j = 0; j < n; j++) { const s = lines[j]; here[j] = s.ux * (z - s.az) - s.uz * (x - s.ax); }
   // The third-nearest reading sets the smoothing, so detail follows how closely you measured.
   const near = []; let a = Infinity, b = Infinity, third = Infinity;
-  for (const p of pts) {
-    const flat = Math.hypot(p.x - x, p.z - z);
-    if (flat > REACH) continue;
-    const d = flat + WALL_COST * wallsBetween(level, p.x, p.z, x, z);
+  for (let i = 0, o = 0; i < pts.length; i++, o += n) {
+    const p = pts[i], dx = x - p.x, dz = z - p.z; let d = dx * dx + dz * dz;
+    if (d > REACH * REACH) continue;
+    d = Math.sqrt(d);
+    for (let j = 0; j < walls; j++) {
+      if (of[o + j] * here[j] >= 0 || !through(lines[j], p.x, p.z, dx, dz)) continue;
+      let door = false; for (let g = walls; g < n && !door; g++) door = of[o + g] * here[g] < 0 && through(lines[g], p.x, p.z, dx, dz);
+      if (!door && (d += WALL_COST) > REACH) break;
+    }
     if (d > REACH) continue;
     near.push(d, p.v);
     if (d < a) { third = b; b = a; a = d; } else if (d < b) { third = b; b = d; } else if (d < third) third = d;

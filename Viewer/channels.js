@@ -19,15 +19,14 @@ const overlap = (a, b) => Math.max(0, Math.min(a[1], b[1]) - Math.max(a[0], b[0]
 
 // Multi-link access points also change the second byte, so only the middle three are compared.
 const middle = b => b?.toLowerCase().split(':').slice(2, 5).join(':');
-const sameBox = (a, b) => a.bssid && b.bssid && middle(a.bssid) === middle(b.bssid);
 
 /** Extra networks an access point broadcasts differ only in the first or last
  *  byte of the address, so they are ours even under another name. */
 export function splitOwn(nets, names) {
   if (nets[0]?.mine != null) return { own: nets.filter(n => n.mine), others: nets.filter(n => !n.mine) };
-  const mine = nets.filter(n => n.ssid && names.includes(n.ssid));
+  const mine = new Set(nets.filter(n => n.ssid && names.includes(n.ssid))), boxes = new Set([...mine].map(n => middle(n.bssid)).filter(Boolean));
   const own = [], others = [];
-  for (const n of nets) (mine.includes(n) || mine.some(m => sameBox(m, n)) ? own : others).push(n);
+  for (const n of nets) (mine.has(n) || boxes.has(middle(n.bssid)) ? own : others).push(n);
   return { own, others };
 }
 

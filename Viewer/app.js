@@ -25,8 +25,8 @@ const METRICS = {
 /** Our channel on a band, from anywhere it was heard. */
 const usual = (s, b) => best(s.stops.flatMap(t => splitOwn(t.nets, s.ownNames).own.filter(n => n.band === b)));
 
-const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, moves: true, look: 'dark', palette: {} };
-try { if (LOOKS[localStorage.look]) state.look = localStorage.look; state.palette = JSON.parse(localStorage.palette ?? '{}'); } catch {}
+const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, moves: true, centre: true, look: 'dark', palette: {} };
+try { if (LOOKS[localStorage.look]) state.look = localStorage.look; state.palette = JSON.parse(localStorage.palette ?? '{}'); state.centre = localStorage.centre !== 'false'; } catch {}
 const look = () => LOOKS[state.look];
 const pal = () => look().palettes[state.palette[state.look]] ?? Object.values(look().palettes)[0];
 /** Sources switched off by the user, kept between walks and launches. */
@@ -58,6 +58,8 @@ function size() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, 
   // Centre the house in the space the panels leave free.
   camera.setViewOffset(w, h, side() ? 180 : 0, state.cut ? 90 : 8, w, h); if (!touched && levels) fit(); redraw(); }
 addEventListener('resize', size);
+// iOS takes the graphics memory away in the background. three.js rebuilds it, but only a new frame shows it.
+$('view').addEventListener('webglcontextrestored', redraw);
 renderer.setAnimationLoop(() => { orbit.update(); glide(); if (dirty) { dirty = false; renderer.render(scene, camera); placeLabels(); } });
 
 const rampCache = new WeakMap();
@@ -68,18 +70,19 @@ function rampRGB(ramp, t) {
 }
 const norm = (m, v) => (v - m.lo) / (m.hi - m.lo);
 
-const S = 8;   // image pixels per map cell
+const S = 8;   // image pixels per map cell. paintMix divides by it with >> 3.
 const hatched = (i, j) => look().gap[+((i + j) % 24 < 3)];
-/** Smoothed value and confidence at an image pixel, or null where unknown. */
+const got = { v: NaN, q: 0 };   // reused, because this runs for every pixel
+/** Smoothed value and confidence at an image pixel, left in `got`. Not a number where unknown. */
 function sample(g, i, j) {
   const fx = (i + .5) / S - .5, fz = (j + .5) / S - .5, i0 = Math.floor(fx), j0 = Math.floor(fz);
   let sw = 0, sv = 0, sc = 0;
-  for (const [di, dj] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-    const a = i0 + di, b = j0 + dj; if (a < 0 || b < 0 || a >= g.nx || b >= g.nz) continue;
-    const k = b * g.nx + a; if (Number.isNaN(g.v[k])) continue;
-    const w = (di ? fx - i0 : 1 - fx + i0) * (dj ? fz - j0 : 1 - fz + j0); sw += w; sv += w * g.v[k]; sc += w * g.c[k];
+  for (let n = 0; n < 4; n++) {
+    const di = n & 1, dj = n >> 1, a = i0 + di, b = j0 + dj; if (a < 0 || b < 0 || a >= g.nx || b >= g.nz) continue;
+    const k = b * g.nx + a, v = g.v[k]; if (v !== v) continue;
+    const w = (di ? fx - i0 : 1 - fx + i0) * (dj ? fz - j0 : 1 - fz + j0); sw += w; sv += w * v; sc += w * g.c[k];
   }
-  return sw > 0.01 ? { v: sv / sw, q: Math.min(1, sc / sw * 1.25) } : null;
+  got.v = sw > 0.01 ? sv / sw : NaN; got.q = sw > 0.01 ? Math.min(1, sc / sw * 1.25) : 0;
 }
 function texture(c) { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }
 
@@ -93,11 +96,13 @@ function trim(x, l) {
 /** The three bands as one image. A spot counts as measured only where every band with readings is. */
 function paintMix(f, m, l) {
   const g = f.g, soft = f.bands.map(b => b.heard && soften(b.g)), W = g.nx * S, H = g.nz * S, c = el('canvas', { width: W, height: H }), x = c.getContext('2d'), im = x.createImageData(W, H), use = f.bands.filter(b => b.heard);
+  const p = pal(), v = [NaN, NaN, NaN], rgb = [0, 0, 0], out = im.data;
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    if (!g.in[Math.floor(j / S) * g.nx + Math.floor(i / S)]) continue;
-    const hatch = hatched(i, j), got = soft.map(g => g ? sample(g, i, j) : null), known = use.length && got.filter(Boolean).length === use.length;
-    const q = known ? Math.min(...got.filter(Boolean).map(s => s.q)) : 0;
-    im.data.set([...mix(pal(), got.map(s => s?.v), m.lo, m.hi).map((a, n) => a * q + hatch[n] * (1 - q)), 255], (j * W + i) * 4);
+    if (!g.in[(j >> 3) * g.nx + (i >> 3)]) continue;
+    let q = use.length ? 1 : 0;
+    for (let b = 0; b < 3; b++) { v[b] = NaN; if (soft[b]) { sample(soft[b], i, j); v[b] = got.v; q = Math.min(q, got.q); } }
+    const hatch = hatched(i, j), o = (j * W + i) * 4; mix(p, v, m.lo, m.hi, rgb);
+    for (let n = 0; n < 3; n++) out[o + n] = rgb[n] * q + hatch[n] * (1 - q); out[o + 3] = 255;
   }
   x.putImageData(im, 0, 0); trim(x, l); return texture(c);
 }
@@ -109,10 +114,10 @@ function paint(g, m, l) {
   const val = new Float32Array(W * H).fill(NaN);
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
     if (!g.in[Math.floor(j / S) * g.nx + Math.floor(i / S)]) continue;
-    const hatch = hatched(i, j), s = sample(g, i, j);
-    let rgb = hatch;
-    if (s) { val[j * W + i] = s.q > .15 ? s.v : NaN; rgb = rampRGB(m.ramp, norm(m, s.v)).map((a, n) => a * s.q + hatch[n] * (1 - s.q)); }
-    im.data.set([...rgb, 255], (j * W + i) * 4);
+    const hatch = hatched(i, j), o = (j * W + i) * 4, out = im.data; sample(g, i, j); const { v, q } = got;
+    if (v === v) { if (q > .15) val[j * W + i] = v; const c = rampRGB(m.ramp, norm(m, v)); for (let n = 0; n < 3; n++) out[o + n] = c[n] * q + hatch[n] * (1 - q); }
+    else for (let n = 0; n < 3; n++) out[o + n] = hatch[n];
+    out[o + 3] = 255;
   }
   for (let j = 1; j < H - 1; j++) for (let i = 1; i < W - 1; i++) {
     const a = val[j * W + i], r = val[j * W + i + 1], d = val[(j + 1) * W + i];
@@ -135,10 +140,12 @@ function wallPieces(w, gaps) {
   return out;
 }
 
-function build() {
-  const k = look(); scene.background = new THREE.Color(k.back);
+function clear() {
   for (const g of groups) { scene.remove(g); g.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); }
   groups = []; maps = []; labels.length = 0; $('labels').replaceChildren();
+}
+function build() {
+  const k = look(); scene.background = new THREE.Color(k.back); clear();
   levels.forEach((l, n) => {
     const g = new THREE.Group(); groups.push(g); scene.add(g);
     const walls = mat(THREE.MeshBasicMaterial, { color: k.wall, transparent: true, opacity: k.wallAt, depthWrite: false, side: THREE.DoubleSide });
@@ -260,13 +267,22 @@ function bandPoints(m, b, n) {
   for (const t of survey.stops) if (t.nets.length && levelOf(levels, t.p[1]) === n && !own(survey, t, b) && !heard.some(p => p.v > -72 && Math.hypot(p.x - t.p[0], p.z - t.p[2]) < 4)) pts.push({ x: t.p[0], z: t.p[2], v: m.lo });
   return pts;
 }
-function recolor() {
-  const m = metric(), mx = mixed(), heard = BANDS.map(b => mx && m.from(survey, b).some(([p, v]) => p && Number.isFinite(v)));
-  fields = levels.map((l, n) => {
+/** Fields already worked out for this walk, so going back to a view only repaints it. A new walk or a switched-off network is a new `survey`. */
+const done = new WeakMap();
+function fieldsOf(m, mx, heard) {
+  if (!done.has(whole)) done.set(whole, new Map());
+  const seen = done.get(whole), key = JSON.stringify([state.metric, mx ? 'rgb' : m.band && band(), [...off.boxes].sort(), [...off.names].sort()]);
+  if (!seen.has(key) && seen.size >= 16) seen.delete(seen.keys().next().value);
+  if (!seen.has(key)) seen.set(key, levels.map((l, n) => {
     if (!mx) { const pts = points(m, band(), n); return { pts: thin(pts), g: grid(l, pts, box) }; }
     const bands = BANDS.map((b, i) => { const pts = heard[i] ? bandPoints(m, b, n) : []; return { heard: heard[i], pts: thin(pts), g: grid(l, pts, box) }; });
     return { bands, pts: bands.flatMap(b => b.pts), g: (bands.find(b => b.heard) ?? bands[0]).g };
-  });
+  }));
+  return seen.get(key);
+}
+function recolor() {
+  const m = metric(), mx = mixed(), heard = BANDS.map(b => mx && m.from(survey, b).some(([p, v]) => p && Number.isFinite(v)));
+  fields = fieldsOf(m, mx, heard);
   fields.forEach((f, n) => { const mt = maps[n].material; mt.map?.dispose(); mt.map = mx ? paintMix(f, m, levels[n]) : paint(f.g, m, levels[n]); mt.needsUpdate = true; });
   if (mx) legendMix(m, heard); else legend(m, fields.some(f => f.pts.length));
   arrange();
@@ -305,7 +321,7 @@ function arrange() {
   if (ribbon) { for (const r of ribbon) { r.parent?.remove(r); r.geometry.dispose(); r.material.dispose(); } ribbon = null; }
   $('section').hidden = !state.cut; $('cutrow').hidden = !state.cut; $('axis').hidden = !state.cut;
   if (state.cut) section(at);
-  redraw();
+  centre(); redraw();
 }
 
 /** Colours the cut face and charts each floor along it. */
@@ -477,7 +493,7 @@ function apply() {
   if (focus != null) document.querySelectorAll('#networks input')[list]?.focus();
 }
 
-const TOGGLES = ['cut', 'path', 'spots', 'moves', 'names', 'stuff', 'chan', 'nets', 'roam'], PANELS = ['chan', 'nets', 'roam'];
+const TOGGLES = ['cut', 'path', 'spots', 'moves', 'names', 'stuff', 'centre', 'chan', 'nets', 'roam'], PANELS = ['chan', 'nets', 'roam'];
 const some = (k, b) => METRICS[k].from(survey, b).some(([p, v]) => p && Number.isFinite(v));
 /** Views and bands this walk has readings for. While there are none yet, all of them. */
 const views = () => { const l = Object.keys(METRICS).filter(k => METRICS[k].band ? BANDS.some(b => some(k, b)) : some(k)); return l.length ? l : Object.keys(METRICS); };
@@ -510,32 +526,47 @@ function land() {
 function refresh(key) { land(); buttons(); if (key === 'metric' || key === 'band') recolor(); else arrange(); if (['level', ...PANELS].includes(key)) { channels(); networks(); roaming(); } }
 $('metric').onchange = e => { state.metric = e.target.value; refresh('metric'); };
 $('level').onchange = e => { state.level = +e.target.value; refresh('level'); };
-for (const k of TOGGLES) $(k).onclick = () => { state[k] = !state[k]; if (state[k] && PANELS.includes(k)) for (const o of PANELS) if (o !== k) state[o] = false; refresh(k); size(); };
+for (const k of TOGGLES) $(k).onclick = () => { state[k] = !state[k]; if (state[k] && PANELS.includes(k)) for (const o of PANELS) if (o !== k) state[o] = false; if (k === 'centre') try { localStorage.centre = state.centre; } catch {} refresh(k); size(); };
 addEventListener('pointerdown', e => { if (!$('show').contains(e.target)) $('show').open = false; });
 addEventListener('keydown', e => { if (e.key === 'Escape') $('show').open = false; });
 $('axis').onclick = () => { state.axis ^= 1; arrange(); };
 $('spread').oninput = $('cutpos').oninput = arrange;
 $('survey').onchange = e => { survey = pick(e.target.value); setup(false); };
 
+const tagged = new Map();   // walks prepared since the last load
 function setup(frame) {
-  const s = survey ?? { id: '', live: [], stops: [], path: [], aps: [], ownNames: [] }; whole = tag({ ...s, roams: s.roams ?? roams(s.live) }); survey = without(whole, off);
+  const s = survey ?? { id: '', live: [], stops: [], path: [], aps: [], ownNames: [] };
+  if (!tagged.has(s.id)) tagged.set(s.id, tag({ ...s, roams: s.roams ?? roams(s.live) })); whole = tagged.get(s.id); survey = without(whole, off);
   levels = storeys(data.house); box = bounds(levels, survey.path);
   if (state.level >= levels.length) state.level = -1;
   if (!whole.stops.some(t => t.nets.length)) state.chan = state.nets = false; if (!whole.roams.length) state.roam = false;
   land(); build(); buttons(); recolor(); channels(); networks(); roaming();
   if (frame) fit();
+  // If the page has to load again, it comes back on the same walk.
+  if (!data.demo && survey?.id) try { history.replaceState(null, '', `?walk=${survey.id}`); } catch {}
+}
+/** The corners of the floors on show, and the middle of them. */
+function extent() {
+  const gap = +$('spread').value, pts = levels.flatMap((l, n) => state.level >= 0 && state.level !== n ? [] : (l.floors.length ? l.floors.flat() : [[box.x0, box.z0], [box.x1, box.z1]]).flatMap(([x, z]) => [l.y, l.top].map(y => new THREE.Vector3(x, y + n * gap, z))));
+  return { pts, middle: new THREE.Box3().setFromPoints(pts).getCenter(new THREE.Vector3()) };
+}
+/** Keeps the view turning around the middle of the map, from the same side and distance. Off, it can be dragged anywhere. */
+function centre() {
+  orbit.enablePan = !state.centre; if (!state.centre) return;
+  const by = extent().middle.sub(orbit.target); orbit.target.add(by); camera.position.add(by); orbit.update();
 }
 /** Moves the camera so the house fills the space the toolbar and panels leave free. */
 function fit() {
-  const gap = +$('spread').value, c = new THREE.Vector3((box.x0 + box.x1) / 2, (levels.at(-1).top + (levels.length - 1) * gap) / 2, (box.z0 + box.z1) / 2), dir = new THREE.Vector3(.75, .95, 1.1).normalize();
+  const { pts, middle: c } = extent(), dir = new THREE.Vector3(.75, .95, 1.1).normalize();
   const wide = 1 - (side() ? 420 : 80) / innerWidth, high = 1 - (state.cut ? 340 : 130) / innerHeight, tan = Math.tan(camera.fov * Math.PI / 360);
   const right = new THREE.Vector3().crossVectors(camera.up, dir).normalize(), up = new THREE.Vector3().crossVectors(dir, right);
-  const pts = levels.flatMap((l, n) => (l.floors.length ? l.floors.flat() : [[box.x0, box.z0], [box.x1, box.z1]]).flatMap(([x, z]) => [l.y, l.top].map(y => new THREE.Vector3(x, y + n * gap, z))));
   let d = 20;
   // Perspective shifts the middle of the picture as the camera moves, so settle in a few rounds.
   for (let round = 0; round < 6; round++) {
     const at = pts.map(p => { const q = p.clone().sub(c), z = d - q.dot(dir); return [q.dot(right) / z, q.dot(up) / z]; });
-    const [x0, x1, y0, y1] = [0, 1].flatMap(k => [Math.min(...at.map(a => a[k])), Math.max(...at.map(a => a[k]))]);
+    let [x0, x1, y0, y1] = [0, 1].flatMap(k => [Math.min(...at.map(a => a[k])), Math.max(...at.map(a => a[k]))]);
+    // Turning around the true middle, so leave equal room on both sides instead of shifting it.
+    if (state.centre) { x1 = Math.max(x1, -x0); x0 = -x1; y1 = Math.max(y1, -y0); y0 = -y1; }
     c.addScaledVector(right, (x0 + x1) / 2 * d).addScaledVector(up, (y0 + y1) / 2 * d);
     d *= Math.max((x1 - x0) / 2 / (tan * camera.aspect * wide), (y1 - y0) / 2 / (tan * high));
     if (!(d > 3)) d = 3;
@@ -546,8 +577,8 @@ function fit() {
 /** One walk, or all of them joined when they were walked band by band. */
 const pick = id => id === 'all' && data.surveys.length > 1 ? combine(data.surveys) : data.surveys.find(s => s.id === id);
 function show(d, frame) {
-  const keep = survey?.id; data = d; $('demo').hidden = !d.demo;
-  $('empty').hidden = !!d.house; if (!d.house) return;
+  const keep = survey?.id; data = d; tagged.clear(); $('demo').hidden = !d.demo;
+  $('empty').hidden = !!d.house; if (!d.house) { clear(); levels = survey = at = null; redraw(); return; }
   survey = pick(keep) ?? (d.surveys[0]?.band ? pick('all') : null) ?? d.surveys[0];
   $('survey').hidden = d.surveys.length < 2; $('survey').replaceChildren(...(d.surveys.length > 1 ? [{ id: 'all', name: 'All walks together' }] : []).concat(d.surveys).map(s => el('option', { value: s.id, textContent: s.name, selected: s.id === survey?.id })));
   setup(frame);
@@ -555,16 +586,24 @@ function show(d, frame) {
 $('showdemo').onclick = () => show(demoData(), true);
 
 /** The Mac app calls this after saving. Pass an id to switch to that walk. */
-window.reloadMap = async id => {
-  const r = await fetch('data/index.json').catch(() => null), d = r?.ok ? await r.json() : { house: null, surveys: [] };
+let loading, turn = 0, next;
+window.reloadMap = id => { next = id ?? next; return loading = load(++turn); };
+async function load(mine) {
+  const r = await fetch('data/index.json').catch(() => null); if (!r?.ok && data) throw Error('no data');   // keep the map that is there
+  const d = r?.ok ? await r.json() : { house: null, surveys: [] };
+  if (mine !== turn) return loading;   // something newer was saved meanwhile
+  const id = next; next = undefined;
   if (data?.demo && !d.house) return;
   const first = !data?.house || data.demo || data.house.id !== d.house?.id; if (first) touched = false;
   // A house still being scanned grows, so keep it in frame until the user takes over.
   if (id) survey = { id }; show(d, first || (d.live && !touched));
-};
+  if (d.house) renderer.render(scene, camera);   // an off-screen page gets no frames, so load the picture onto the graphics chip now
+}
+/** Shows a walk that is already loaded. The phone calls this when the map opens. */
+window.openWalk = id => { if (!data?.house) survey = { id }; else if (id && id !== survey?.id && pick(id)) { survey = pick(id); $('survey').value = id; setup(false); } };
 window.pickMap = o => { Object.assign(state, o); refresh('metric'); channels(); };
 dress(); size();
 const asked = new URLSearchParams(location.search);
 if (asked.has('walk')) survey = { id: asked.get('walk') };
 if (asked.has('demo')) show(demoData(), true); else await window.reloadMap();
-document.body.dataset.ready = '1';
+document.body.dataset.ready = '1'; window.mapDrawn?.();

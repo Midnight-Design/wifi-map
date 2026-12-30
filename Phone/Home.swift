@@ -5,6 +5,7 @@ import SwiftUI
 struct Home: View {
     @ObservedObject var t: Tracker
     @ObservedObject var walk: Walk
+    @ObservedObject var map: WarmMap
     @AppStorage("guideSeen") private var guideSeen = false
     @State private var confirm = false
     @AppStorage("signalReady") private var signalReady = false
@@ -37,14 +38,15 @@ struct Home: View {
                 Text(Version.text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }.padding(24)
         }
-        .onAppear { if !guideSeen { sheet = .guide } }
+        .onAppear { if !guideSeen { sheet = .guide }; if t.hasMap { map.warm() } }
+        .onChange(of: t.hasMap) { _, has in if has { map.warm() } }
         .onChange(of: scene) { _, now in
             guard pending != nil else { return }
             if now == .background { left = true } else if now == .active, left { resume() }
         }
         .fullScreenCover(item: $sheet, onDismiss: { if let n = next { next = nil; sheet = n } }) { s in
             switch s {
-            case let .map(id): MapScreen(walk: walk, id: id)
+            case let .map(id): MapScreen(map: map, id: id)
             case .walks: WalkList(walk: walk, open: { next = .map($0); sheet = nil }, close: { sheet = nil; t.look() })
             case .signal: SignalSetup(walk: walk) { sheet = nil }
             case .guide: Guide { guideSeen = true; sheet = nil }

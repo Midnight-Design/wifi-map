@@ -372,6 +372,8 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         link.send(.state(state))
     }
 
+    /// Changes when anything the map shows changes on disk. Nil while a scan is changing it in memory.
+    func stamp() -> String? { draft == nil ? library.stamp() : nil }
     func index() -> Data { library.index(draft: draft, survey: survey?.house == draft?.id ? survey : nil) }
 
     /// Room names typed on the map.

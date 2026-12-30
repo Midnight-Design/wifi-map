@@ -121,8 +121,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             if case let .ping(id) = m { return link.send(.pong(id: id, phone: now)) }
             // Walks from the Mac are welcome at any time. Everything else would disturb one in progress here.
             switch m {
-            case let .walk(s): if (try? recorder.library.merge(s)) == true { look() }
-            case let .names(h, n): if recorder.library.names(h) == nil { try? recorder.library.save(names: n, house: h) }
+            case let .walk(s): if (try? recorder.library.merge(s)) == true { look(); recorder.onSaved?(nil) }
+            case let .names(h, n): if recorder.library.names(h) == nil, (try? recorder.library.save(names: n, house: h)) != nil { recorder.onSaved?(nil) }
             default: if !solo { receive(m) }
             }
         }
