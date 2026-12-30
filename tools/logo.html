@@ -4,8 +4,8 @@
 <style>body { margin: 0; background: transparent } canvas { display: block }</style>
 <canvas width="1024" height="1024"></canvas>
 <script type="module">
-import { LOOKS, mix } from '../Viewer/palettes.js';
-const shape = new URLSearchParams(location.search).get('shape') ?? 'ios', k = LOOKS.dark, pal = k.palettes.spectrum;
+import { LOOK, mix } from '../Viewer/palettes.js';
+const shape = new URLSearchParams(location.search).get('shape') ?? 'ios', k = LOOK, pal = k.palettes.spectrum;
 const x = document.querySelector('canvas').getContext('2d');
 
 // The room is 1 x 1. `a` runs from the back corner to the right, `b` to the left, `h` up.

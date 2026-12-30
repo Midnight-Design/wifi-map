@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { storeys, levelOf, bounds, grid, estimate, inside, CELL } from './field.js';
-import { LOOKS, mix, hex, rgb } from './palettes.js';
+import { LOOK, mix, hex, along } from './palettes.js';
 import { paint, sheet, warm } from './paint.js';
 import { span, splitOwn, interference, advise, tag, sources, without, HIDDEN } from './channels.js';
 import { roams, combine } from './roam.js';
@@ -26,10 +26,9 @@ const METRICS = {
 /** Our channel on a band, from anywhere it was heard. */
 const usual = (s, b) => best(s.stops.flatMap(t => splitOwn(t.nets, s.ownNames).own.filter(n => n.band === b)));
 
-const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, moves: true, centre: true, deep: false, look: 'dark', palette: {} };
-try { if (LOOKS[localStorage.look]) state.look = localStorage.look; state.palette = JSON.parse(localStorage.palette ?? '{}'); state.centre = localStorage.centre !== 'false'; state.deep = localStorage.deep === 'true'; } catch {}
-const look = () => LOOKS[state.look];
-const pal = () => look().palettes[state.palette[state.look]] ?? Object.values(look().palettes)[0];
+const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, moves: true, centre: true, deep: false, palette: '' };
+try { state.palette = JSON.parse(localStorage.palette ?? '{}').dark; state.centre = localStorage.centre !== 'false'; state.deep = localStorage.deep === 'true'; } catch {}
+const pal = () => LOOK.palettes[state.palette] ?? Object.values(LOOK.palettes)[0];
 /** Sources switched off by the user, kept between walks and launches. */
 const off = { boxes: new Set(), names: new Set() };
 try { const o = JSON.parse(localStorage.off ?? '{}'); off.boxes = new Set(o.boxes); off.names = new Set(o.names); } catch {}
@@ -68,10 +67,6 @@ addEventListener('resize', size);
 $('view').addEventListener('webglcontextrestored', () => { if (levels) paintAll(); redraw(); });
 renderer.setAnimationLoop(() => { orbit.update(); glide(); if (dirty) { dirty = false; renderer.render(scene, camera); placeLabels(); } });
 
-function rampRGB(ramp, t) {
-  const f = Math.min(1, Math.max(0, t)) * (ramp.length - 1), i = Math.min(ramp.length - 2, Math.floor(f)), a = rgb(ramp[i]), b = rgb(ramp[i + 1]);
-  return a.map((v, k) => v + (b[k] - v) * (f - i));
-}
 const norm = (m, v) => (v - m.lo) / (m.hi - m.lo);
 
 /** Cuts door and window holes out of a wall, returning upright boxes. */
@@ -92,7 +87,7 @@ function clear() {
   groups = []; maps = []; labels.length = 0; $('labels').replaceChildren();
 }
 function build() {
-  const k = look(); scene.background = new THREE.Color(k.back); clear();
+  const k = LOOK; scene.background = new THREE.Color(k.back); clear();
   levels.forEach((l, n) => {
     const g = new THREE.Group(); groups.push(g); scene.add(g);
     const walls = mat(THREE.MeshBasicMaterial, { color: k.wall, transparent: true, opacity: k.wallAt, depthWrite: false, side: THREE.DoubleSide });
@@ -113,8 +108,10 @@ function build() {
     const stuff = mat(THREE.MeshStandardMaterial, { color: k.things, transparent: true, opacity: .2, depthWrite: false }), things = new THREE.Group(); things.name = 'stuff'; g.add(things);
     for (const f of l.furniture) { const o = new THREE.Mesh(new THREE.BoxGeometry(...f.size), stuff); o.applyMatrix4(new THREE.Matrix4().fromArray(f.m)); things.add(o); }
     const w = Math.ceil((box.x1 - box.x0) / CELL) * CELL, d = Math.ceil((box.z1 - box.z0) / CELL) * CELL;
+    // See-through things are drawn far to near, and that order changes as the view turns. The map hides what is under it,
+    // so it always goes first, or furniture and walls would vanish from some sides.
     const map = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(THREE.MeshBasicMaterial, { transparent: true, alphaTest: .5, side: THREE.DoubleSide }));
-    map.rotation.x = -Math.PI / 2; map.position.set(box.x0 + w / 2, l.y + .02, box.z0 + d / 2); map.userData = { level: n, sheet: sheet() }; map.material.map = map.userData.sheet.texture; g.add(map); maps.push(map);
+    map.renderOrder = -2; map.rotation.x = -Math.PI / 2; map.position.set(box.x0 + w / 2, l.y + .02, box.z0 + d / 2); map.userData = { level: n, sheet: sheet() }; map.material.map = map.userData.sheet.texture; g.add(map); maps.push(map);
     for (const r of l.rooms) rename(label(r.name, g, new THREE.Vector3(r.x, l.y + .1, r.z), n, 'room'), r);
   });
   for (const a of survey?.aps ?? []) {
@@ -193,7 +190,7 @@ function placeLabels() {
     v3.copy(l.at); const cutOff = plane.distanceToPoint(v3) < 0; v3.add(l.parent.position); const under = l.cls === 'room' && covered(v3, l.level); v3.project(camera);
     const x = (v3.x + 1) / 2 * innerWidth, y = (1 - v3.y) / 2 * innerHeight, w = l.e.textContent.length * 6.5 + 14;
     const hit = taken.some(t => Math.abs(t[0] - x) < (t[2] + w) / 2 + 4 && Math.abs(t[1] - y) < 24);
-    const show = l.parent.visible && !cutOff && !under && (state.names || l.cls !== 'room') && v3.z < 1 && !hit; l.e.style.display = show ? '' : 'none';
+    const show = l.parent.visible && !cutOff && !under && state.names && v3.z < 1 && !hit; l.e.style.display = show ? '' : 'none';
     if (show) { taken.push([x, y, w]); l.e.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px) translate(-50%,-50%)`; }
   }
 }
@@ -205,12 +202,12 @@ function points(m, band) {
   return out;
 }
 /** One band from nothing to full strength, exactly as the combined view draws it. */
-const ramp = i => Array.from({ length: 9 }, (_, n) => hex(mix(mixed() ? pal() : pal().alone ?? pal(), BANDS.map((_, b) => b === i ? n / 8 : 0), 0, 1)));
+const ramp = i => Array.from({ length: 9 }, (_, n) => hex(mix(pal(), BANDS.map((_, b) => b === i ? n / 8 : 0), 0, 1)));
 function metric() {
   const m = METRICS[state.metric];
   if (state.metric === 'signal') return { ...m, ramp: ramp(BANDS.indexOf(band())) };
-  if (state.metric !== 'speed') return { ...m, ramp: look().bad };
-  const top = Math.max(200, ...survey.stops.map(s => s.down ?? 0)); return { ...m, ramp: look().good, hi: Math.ceil(top / 100) * 100 };
+  if (state.metric !== 'speed') return { ...m, ramp: LOOK.bad };
+  const top = Math.max(200, ...survey.stops.map(s => s.down ?? 0)); return { ...m, ramp: LOOK.good, hi: Math.ceil(top / 100) * 100 };
 }
 
 /** Every scan covers all bands, so a band missing from one was too weak there. The exception is a band
@@ -238,7 +235,7 @@ function fieldsOf(m, mx) {
 }
 function paintAll() {
   const m = metric(), p = mixed() ? pal() : null;
-  fields.forEach((f, n) => paint(renderer, maps[n].userData.sheet, { ...(p ? { grids: f.bands.map(b => b.g), heard: f.bands.map(b => b.heard), p } : { grids: [f.g] }), cover: f.g, m, look: look(), level: levels[n], box }));
+  fields.forEach((f, n) => paint(renderer, maps[n].userData.sheet, { ...(p ? { grids: f.bands.map(b => b.g), heard: f.bands.map(b => b.heard), p } : { grids: [f.g] }), cover: f.g, m, look: LOOK, level: levels[n], box }));
 }
 function recolor() {
   const m = metric(), mx = mixed();
@@ -254,19 +251,19 @@ const nothing = () => el('p', { textContent: hiddenHere() ? 'Nothing left to sho
 const ends = m => el('div', { className: 'ends' }, el('span', { textContent: `${m.lo}` }), el('span', { textContent: `${m.hi} ${m.unit}` }));
 /** Colour choices, for the views that show bands. */
 function choose() {
-  const s = el('select', { onchange: () => { state.palette[state.look] = s.value; try { localStorage.palette = JSON.stringify(state.palette); } catch {} recolor(); channels(); } }, ...Object.entries(look().palettes).map(([k, p]) => el('option', { value: k, textContent: p.name, selected: p === pal() })));
+  const s = el('select', { onchange: () => { state.palette = s.value; try { localStorage.palette = JSON.stringify({ dark: s.value }); } catch {} recolor(); channels(); } }, ...Object.entries(LOOK.palettes).map(([k, p]) => el('option', { value: k, textContent: p.name, selected: p === pal() })));
   s.setAttribute('aria-label', 'Colors'); return s;
 }
 const bar = colors => { const i = el('i', { className: 'bar' }); i.style.background = `linear-gradient(90deg, ${colors.join()})`; return i; };
 function legendMix(m, heard) {
   const p = pal(), dot = (c, t) => { const i = el('i', { className: 'dot' }); i.style.background = c; return el('span', {}, i, t); };
   $('legend').replaceChildren(el('div', { className: 'top' }, el('b', { textContent: 'Signal' }), choose()),
-    ...(heard.some(Boolean) ? [...BANDS.map((b, i) => el('div', { className: 'row' }, el('span', { textContent: `${b} GHz` }), heard[i] ? bar(ramp(i)) : 'not heard')),
+    ...(p.ramp && heard.some(Boolean) ? [bar(p.ramp), ends(m), el('p', { textContent: 'The strongest band at each spot' })] : heard.some(Boolean) ? [...BANDS.map((b, i) => el('div', { className: 'row' }, el('span', { textContent: `${b} GHz` }), heard[i] ? bar(ramp(i)) : 'not heard')),
       el('div', { className: 'row' }, el('span'), ends(m)),
       el('div', { className: 'dots' }, dot(p.two[0], '2.4 + 5'), dot(p.two[1], '2.4 + 6'), dot(p.two[2], '5 + 6'), dot(p.all, 'All'))] : [nothing()]), ...notes());
 }
 function legend(m, any) {
-  $('legend').replaceChildren(el('div', { className: 'top' }, el('b', { textContent: m.name + (m.band ? `, ${band()} GHz` : '') }), ...(state.metric === 'signal' ? [choose()] : [el('span', { textContent: `${state.look === 'dark' ? 'brighter' : 'darker'} is ${m.good ? 'better' : 'worse'}` })])),
+  $('legend').replaceChildren(el('div', { className: 'top' }, el('b', { textContent: m.name + (m.band ? `, ${band()} GHz` : '') }), ...(state.metric === 'signal' ? [choose()] : [el('span', { textContent: `brighter is ${m.good ? 'better' : 'worse'}` })])),
     ...(any ? [bar(m.ramp), ends(m)] : [nothing()]), ...notes(any ? m : null));
 }
 
@@ -299,15 +296,15 @@ function section(at) {
       if (row[i].v == null || row[i + 1].v == null) continue;
       const P = (r, y) => ax ? [r.s + a0, y, at - .02] : [at - .02, y, r.s + a0];
       const q = [P(row[i], l.y), P(row[i + 1], l.y), P(row[i + 1], l.top), P(row[i], l.y), P(row[i + 1], l.top), P(row[i], l.top)];
-      const c = new THREE.Color().setRGB(...(mx ? mix(pal(), row[i].all, m.lo, m.hi) : rampRGB(m.ramp, norm(m, row[i].v))).map(k => k / 255), THREE.SRGBColorSpace);
+      const c = new THREE.Color().setRGB(...(mx ? mix(pal(), row[i].all, m.lo, m.hi) : along(m.ramp, norm(m, row[i].v))).map(k => k / 255), THREE.SRGBColorSpace);
       for (const v of q) { pos.push(...v); col.push(c.r, c.g, c.b); }
     }
     const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: .82 }));
-    groups[n].add(mesh); ribbon.push(mesh); rows.push(row);
+    mesh.renderOrder = -1; groups[n].add(mesh); ribbon.push(mesh); rows.push(row);
   });
   // One line per floor, or per band and floor. Upper floors are dashed when colour is taken by the band.
-  const lines = !mx ? rows.map((row, n) => ({ row, name: levelName(n), color: look().floors[n % 3], dash: n > 0 }))
+  const lines = !mx ? rows.map((row, n) => ({ row, name: levelName(n), color: LOOK.floors[n % 3], dash: n > 0 }))
     : rows.flatMap((row, n) => state.level >= 0 && state.level !== n ? [] : BANDS.flatMap((b, i) => fields[n].bands[i].heard ? [{ row: row.map(q => ({ s: q.s, v: q.all[i] })), name: `${b} ${levels.length > 1 ? levelName(n).toLowerCase() : 'GHz'}`, color: pal().one[i], dash: n > 0 }] : []));
   sectionChart(m, lines, a1 - a0, mx);
 }
@@ -316,7 +313,7 @@ const levelName = n => levels.length === 1 ? 'House' : n === 0 ? 'Downstairs' : 
 function sectionChart(m, lines, len, mx) {
   const rows = lines.map(l => l.row), W = Math.max(360, $('section').clientWidth - 32), H = 150, L = 38, R = mx ? 108 : 82, T = 8, B = 22, X = s => L + (W - L - R) * s / len, Y = v => T + (H - T - B) * (1 - Math.min(1, Math.max(0, norm(m, v))));
   const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${m.name} along the cut, by floor` });
-  for (const v of [m.lo, (m.lo + m.hi) / 2, m.hi]) { s.append(svg('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: look().grid }), svg('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, Math.round(v))); }
+  for (const v of [m.lo, (m.lo + m.hi) / 2, m.hi]) { s.append(svg('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: LOOK.grid }), svg('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, Math.round(v))); }
   for (let d = 0; d <= len; d += 2) s.append(svg('text', { x: X(d), y: H - 5, 'text-anchor': 'middle' }, d + (d ? '' : ' m')));
   const ends = [];
   rows.forEach((r, n) => {
@@ -372,13 +369,13 @@ function channelChart(band, nets, names) {
   const W = 324, H = 110, B = 18, T = 14, [f0, f1] = { '2.4': [2400, 2485], '5': [5160, 5900], '6': [5945, 7125] }[band];
   const X = f => (f - f0) / (f1 - f0) * W, Y = r => T + (H - B - T) * (1 - Math.min(1, Math.max(0, (r + 95) / 65)));
   const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Networks on ${band} GHz` });
-  s.append(svg('line', { x1: 0, x2: W, y1: H - B, y2: H - B, stroke: look().grid }));
+  s.append(svg('line', { x1: 0, x2: W, y1: H - B, y2: H - B, stroke: LOOK.grid }));
   const ticks = { '2.4': [1, 6, 11], '5': [36, 64, 100, 132, 161], '6': [1, 37, 69, 101, 133, 165, 197, 229] }[band];
   for (const c of ticks) { const [a, b] = span({ band, ch: c }); s.append(svg('text', { x: Math.min(W - 11, Math.max(8, X((a + b) / 2))), y: H - 4, 'text-anchor': 'middle' }, c)); }
   const mine = new Set(splitOwn(nets, names).own), tint = pal().one[BANDS.indexOf(band)];
   for (const n of [...nets].filter(n => n.band === band).sort((a, b) => mine.has(a) - mine.has(b))) {
     const [a, b] = span(n), x0 = X(a), x1 = X(b), k = (x1 - x0) * .15, y = Y(n.rssi), me = mine.has(n);
-    const p = svg('path', { d: `M${x0},${H - B}Q${x0},${y} ${x0 + k},${y}L${x1 - k},${y}Q${x1},${y} ${x1},${H - B}Z`, fill: me ? tint : look().other, 'fill-opacity': me ? .35 : .1, stroke: me ? tint : look().other, 'stroke-opacity': me ? 1 : .45, 'stroke-width': me ? 1.5 : 1 });
+    const p = svg('path', { d: `M${x0},${H - B}Q${x0},${y} ${x0 + k},${y}L${x1 - k},${y}Q${x1},${y} ${x1},${H - B}Z`, fill: me ? tint : LOOK.other, 'fill-opacity': me ? .35 : .1, stroke: me ? tint : LOOK.other, 'stroke-opacity': me ? 1 : .45, 'stroke-width': me ? 1.5 : 1 });
     const title = n.ssid || 'Hidden network'; p.addEventListener('pointermove', e => tip(e, title, [`Channel ${n.ch}, ${n.width} MHz wide`, `${n.rssi} dBm at its strongest`])); p.addEventListener('pointerleave', () => { $('tip').hidden = true; });
     s.append(p);
     if (me && n.ssid && names.includes(n.ssid)) { const t = svg('text', { x: Math.min(W - 24, Math.max(24, (x0 + x1) / 2)), y: y - 4, 'text-anchor': 'middle' }, 'Yours'); t.style.fill = 'var(--ink)'; s.append(t); }
@@ -453,7 +450,8 @@ function apply() {
   if (focus != null) document.querySelectorAll('#networks input')[list]?.focus();
 }
 
-const TOGGLES = ['cut', 'path', 'spots', 'moves', 'names', 'stuff', 'centre', 'deep', 'chan', 'nets', 'roam'], PANELS = ['chan', 'nets', 'roam'];
+const TOGGLES = ['path', 'spots', 'moves', 'names', 'stuff', 'centre', 'deep'], MODES = { cut: 'Cutaway', chan: 'Channels', nets: 'Networks', roam: 'Roaming' };
+const mode = () => Object.keys(MODES).find(k => state[k]) ?? 'map';
 const some = (k, b) => METRICS[k].from(survey, b).some(([p, v]) => p && Number.isFinite(v));
 /** Views and bands this walk has readings for. While there are none yet, all of them. */
 const views = () => { const l = Object.keys(METRICS).filter(k => METRICS[k].band ? BANDS.some(b => some(k, b)) : some(k)); return l.length ? l : Object.keys(METRICS); };
@@ -469,26 +467,35 @@ function buttons() {
   $('band').replaceChildren(...list.map(([v, t]) => { const b = el('button', { textContent: t, title: v === 'rgb' ? 'All bands' : `${t} GHz`, onclick: () => { state.band = v; refresh('band'); } }); b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', on === v); return b; }));
   $('band').hidden = !METRICS[state.metric].band;
   for (const k of TOGGLES) $(k).setAttribute('aria-pressed', state[k]);
-  const nets = whole.stops.some(s => s.nets.length); $('chan').hidden = $('nets').hidden = !nets; $('roam').hidden = $('moves').hidden = !whole.roams.length;
+  const nets = whole.stops.some(s => s.nets.length), has = { cut: true, chan: nets, nets, roam: whole.roams.length > 0 }; $('moves').hidden = !has.roam;
+  options('mode', [['map', 'Map'], ...Object.entries(MODES).filter(([k]) => has[k])], mode());
   document.body.classList.toggle('chan', state.chan || state.nets || state.roam);
-}
-/** Switches between the dark and paper looks. The Mac app follows with its own panel. */
-function dress() {
-  document.body.classList.toggle('paper', state.look === 'paper');
-  $('look').replaceChildren(...Object.entries(LOOKS).map(([k, l]) => { const b = el('button', { textContent: l.name, onclick: () => { state.look = k; try { localStorage.look = k; } catch {} dress(); if (levels) { build(); arrange(); recolor(); channels(); } } }); b.setAttribute('aria-pressed', k === state.look); return b; }));
-  window.webkit?.messageHandlers?.look?.postMessage(state.look);
 }
 /** Moves off a view or band this walk has nothing for. */
 function land() {
   if (!views().includes(state.metric)) state.metric = views()[0];
   const b = heardOn(); if (METRICS[state.metric].band && (state.band === 'rgb' && state.metric === 'signal' ? !mixes() : !b.includes(band()))) state.band = busiest(b);
 }
-function refresh(key) { land(); buttons(); if (key === 'metric' || key === 'band') recolor(); else arrange(); if (['level', ...PANELS].includes(key)) { channels(); networks(); roaming(); } }
+function refresh(key) { land(); buttons(); if (key === 'metric' || key === 'band') recolor(); else arrange(); if (key === 'level' || key === 'mode') { channels(); networks(); roaming(); } }
 $('metric').onchange = e => { state.metric = e.target.value; refresh('metric'); };
 $('level').onchange = e => { state.level = +e.target.value; refresh('level'); };
-for (const k of TOGGLES) $(k).onclick = () => { state[k] = !state[k]; if (state[k] && PANELS.includes(k)) for (const o of PANELS) if (o !== k) state[o] = false; if (k === 'centre' || k === 'deep') try { localStorage[k] = state[k]; } catch {} if (k === 'deep') lens(); refresh(k); size(); };
-addEventListener('pointerdown', e => { if (!$('show').contains(e.target)) $('show').open = false; });
-addEventListener('keydown', e => { if (e.key === 'Escape') $('show').open = false; });
+/** Shows the plain map, the cutaway or one of the panels. */
+function open(k) { for (const o in MODES) state[o] = o === k; refresh('mode'); size(); }
+$('mode').onchange = e => open(e.target.value);
+for (const k of TOGGLES) $(k).onclick = () => {
+  state[k] = !state[k];
+  if (k === 'centre' || k === 'deep') try { localStorage[k] = state[k]; } catch {}
+  if (k === 'deep') lens(); refresh(k); size();
+};
+const menu = $('options');
+/** Closes the menu if it is open, otherwise goes back to the plain map, so one step back never does both. */
+const back = wasOpen => { if (wasOpen) menu.open = false; else if (levels && mode() !== 'map') open('map'); };
+addEventListener('keydown', e => { if (e.key === 'Escape') back(menu.open); });
+// A click on the map steps back. A drag turns the view and changes nothing else.
+let press;
+$('view').addEventListener('pointerdown', e => { press = { x: e.clientX, y: e.clientY, open: menu.open }; });
+$('view').addEventListener('click', e => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) back(press.open); });
+addEventListener('pointerdown', e => { if (!menu.contains(e.target)) menu.open = false; });
 $('axis').onclick = () => { state.axis ^= 1; arrange(); };
 $('spread').oninput = $('cutpos').oninput = arrange;
 $('survey').onchange = e => { survey = pick(e.target.value); setup(false); };
@@ -572,7 +579,7 @@ async function load(mine) {
 /** Shows a walk that is already loaded. The phone calls this when the map opens. */
 window.openWalk = id => { if (!data?.house) survey = { id }; else if (id && id !== survey?.id && pick(id)) { survey = pick(id); $('survey').value = id; setup(false); } };
 window.pickMap = o => { Object.assign(state, o); refresh('metric'); channels(); };
-dress(); size(); warm(renderer).catch(() => {});   // only a head start: without it the first painting prepares the shader itself
+size(); warm(renderer).catch(() => {});   // only a head start: without it the first painting prepares the shader itself
 const asked = new URLSearchParams(location.search);
 if (asked.has('walk')) survey = { id: asked.get('walk') };
 if (asked.has('demo')) show(demoData(), true); else await window.reloadMap();
