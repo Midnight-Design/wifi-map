@@ -4,11 +4,14 @@ import SwiftUI
 
 @main
 struct WiFiMapPhoneApp: App {
-    @StateObject private var t = Tracker()
+    @StateObject private var t: Tracker
+    @StateObject private var map: WarmMap
+    init() { let t = Tracker(); _t = StateObject(wrappedValue: t); _map = StateObject(wrappedValue: WarmMap(walk: t.recorder)) }
     var body: some Scene {
         WindowGroup {
-            Group { switch t.mode { case .home: Home(t: t, walk: t.recorder); case .scan: Scan(t: t); case .walk: WalkScreen(t: t) } }
+            Group { switch t.mode { case .home: Home(t: t, walk: t.recorder, map: map); case .scan: Scan(t: t); case .walk: WalkScreen(t: t) } }
                 .preferredColorScheme(.dark)
+                .onChange(of: t.mode) { _, m in if m != .home { map.drop() } }
         }
     }
 }

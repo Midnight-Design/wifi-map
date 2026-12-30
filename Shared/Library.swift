@@ -65,6 +65,11 @@ struct Library {
         try FileManager.default.createDirectory(at: root.appending(path: "names"), withIntermediateDirectories: true)
         try write(names, namesFile(id))
     }
+    /// Names and dates of the saved files. Any save, rename or delete changes it, whoever made it.
+    func stamp() -> String {
+        ["houses", "walks", "names"].flatMap { d in ((try? FileManager.default.contentsOfDirectory(at: root.appending(path: d), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []).map { u in
+            "\(u.lastPathComponent) \((try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0)" } }.sorted().joined(separator: ",")
+    }
     /// What the viewer shows. `draft` is a house still being scanned.
     func index(draft: House?, survey: Survey?) -> Data {
         struct Named: Encodable {

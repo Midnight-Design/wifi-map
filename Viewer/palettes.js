@@ -50,10 +50,15 @@ export const LOOKS = {
 const CURVE = 1.8;
 const share = (v, lo, hi) => Number.isFinite(v) ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0;
 
+const parsed = new WeakMap();   // hex colours as numbers, because this runs for every pixel
 /** One colour for three signals. One strong band gives its own colour, two give the pair's, three give `all`. */
-export function mix(p, v, lo, hi) {
-  if (p.blend) return p.blend(v.map(x => share(x, lo, hi)));
-  const s = v.map(x => share(x, lo, hi) ** CURVE), [i, j, k] = [0, 1, 2].sort((a, b) => s[b] - s[a]);
-  const part = [[1 - s[i], p.none], [s[i] - s[j], p.one[i]], [s[j] - s[k], p.two[i + j - 1]], [s[k], p.all]].map(([w, c]) => [w, rgb(c)]);
-  return [0, 1, 2].map(n => part.reduce((t, [w, c]) => t + w * c[n], 0));
+export function mix(p, v, lo, hi, out = [0, 0, 0]) {
+  if (p.blend) { const c = p.blend(v.map(x => share(x, lo, hi))); for (let n = 0; n < 3; n++) out[n] = c[n]; return out; }
+  let c = parsed.get(p); if (!c) parsed.set(p, c = { none: rgb(p.none), all: rgb(p.all), one: p.one.map(rgb), two: p.two.map(rgb) });
+  const a = share(v[0], lo, hi) ** CURVE, b = share(v[1], lo, hi) ** CURVE, d = share(v[2], lo, hi) ** CURVE;
+  // The strongest band, and the weakest, which names the pair left over.
+  const i = a >= b && a >= d ? 0 : b >= d ? 1 : 2, k = d <= a && d <= b && i !== 2 ? 2 : b <= a && i !== 1 ? 1 : 0;
+  const top = i === 0 ? a : i === 1 ? b : d, low = k === 0 ? a : k === 1 ? b : d, mid = a + b + d - top - low;
+  for (let n = 0; n < 3; n++) out[n] = (1 - top) * c.none[n] + (top - mid) * c.one[i][n] + (mid - low) * c.two[2 - k][n] + low * c.all[n];
+  return out;
 }
