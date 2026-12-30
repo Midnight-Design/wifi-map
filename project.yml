@@ -5,14 +5,19 @@ configFiles: { Debug: Local.xcconfig, Release: Local.xcconfig }
 packages:
   SurveyKit: { path: SurveyKit }
 settings:
-  SWIFT_VERSION: "5.0"
-  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-  CODE_SIGN_STYLE: Automatic
-  # The release version of both apps. Change it here only.
-  MARKETING_VERSION: "1.0"
-  # make fills these two in from the commit (tools/version.sh).
-  CURRENT_PROJECT_VERSION: "0"
-  BUILD_COMMIT: ""
+  base:
+    SWIFT_VERSION: "5.0"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    CODE_SIGN_STYLE: Automatic
+    # The release version of both apps. Change it here only.
+    MARKETING_VERSION: "1.0"
+    # make fills these two in from the commit (tools/version.sh).
+    CURRENT_PROJECT_VERSION: "0"
+    BUILD_COMMIT: ""
+    DEAD_CODE_STRIPPING: YES
+  configs:
+    # Takes the debug symbols out of the app. A copy stays next to it in build/, for reading crash reports.
+    Release: { DEPLOYMENT_POSTPROCESSING: YES }
 targets:
   WiFiMapMac:
     type: application
@@ -21,7 +26,9 @@ targets:
     sources:
       - Mac
       - Shared
-      - { path: Viewer, type: folder, buildPhase: resources }
+      # Leaves the tests out. A new folder inside Viewer needs its own line like vendor, or its files land one level up.
+      - { path: Viewer, excludes: [test, vendor], buildPhase: &viewer { copyFiles: { destination: resources, subpath: Viewer } } }
+      - { path: Viewer/vendor, type: folder, buildPhase: *viewer }
     dependencies: [{ package: SurveyKit }]
     settings:
       PRODUCT_NAME: WiFi Map
@@ -45,7 +52,8 @@ targets:
     sources:
       - Phone
       - Shared
-      - { path: Viewer, type: folder, buildPhase: resources }
+      - { path: Viewer, excludes: [test, vendor], buildPhase: *viewer }
+      - { path: Viewer/vendor, type: folder, buildPhase: *viewer }
       # The signed signal shortcut, made by tools/make-shortcut.py.
       - { path: build/Shortcut, type: folder, buildPhase: resources }
     dependencies: [{ package: SurveyKit }]
