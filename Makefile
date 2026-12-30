@@ -2,7 +2,8 @@ XCODE := $(shell tools/xcode.sh)
 ifneq ($(XCODE),)
 export DEVELOPER_DIR ?= $(XCODE)/Contents/Developer
 endif
-X = xcodebuild -project WiFiMap.xcodeproj -quiet -allowProvisioningUpdates -allowProvisioningDeviceRegistration
+# Old make does not pass exported variables to $(shell), and git may need this one.
+X = xcodebuild -project WiFiMap.xcodeproj -quiet -allowProvisioningUpdates -allowProvisioningDeviceRegistration $(shell DEVELOPER_DIR='$(DEVELOPER_DIR)' tools/version.sh)
 APP = WiFi Map.app
 
 .PHONY: mac phone mac-build phone-build test check project demo

@@ -34,6 +34,7 @@ struct Home: View {
                 }
                 if t.solo { options.disabled(t.waiting) }
                 Button("How it works") { sheet = .guide }
+                Text(Version.text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }.padding(24)
         }
         .onAppear { if !guideSeen { sheet = .guide } }

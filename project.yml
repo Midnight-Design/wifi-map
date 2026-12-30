@@ -8,8 +8,11 @@ settings:
   SWIFT_VERSION: "5.0"
   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   CODE_SIGN_STYLE: Automatic
+  # The release version of both apps. Change it here only.
   MARKETING_VERSION: "1.0"
-  CURRENT_PROJECT_VERSION: "1"
+  # make fills these two in from the commit (tools/version.sh).
+  CURRENT_PROJECT_VERSION: "0"
+  BUILD_COMMIT: ""
 targets:
   WiFiMapMac:
     type: application
@@ -30,6 +33,9 @@ targets:
       path: build/Mac-Info.plist
       properties:
         CFBundleDisplayName: WiFi Map
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        BuildCommit: $(BUILD_COMMIT)
         NSLocationUsageDescription: macOS only reveals Wi-Fi network names to apps with location access. Your location is not used.
         NSLocationWhenInUseUsageDescription: macOS only reveals Wi-Fi network names to apps with location access. Your location is not used.
   WiFiMapPhone:
@@ -51,6 +57,9 @@ targets:
       path: build/Phone-Info.plist
       properties:
         CFBundleDisplayName: WiFi Map
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        BuildCommit: $(BUILD_COMMIT)
         NSCameraUsageDescription: The camera scans your rooms and tracks where you are during a walk.
         NSLocalNetworkUsageDescription: Lag is measured by pinging your own router.
         UILaunchScreen: {}

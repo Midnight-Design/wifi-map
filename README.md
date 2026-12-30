@@ -88,6 +88,8 @@ The reasons behind the design are in [the design notes](docs/superpowers/specs/2
 - macOS repeats old scan results for about 10 seconds after a real scan. The app refuses those,
   which is why stops need spacing.
 - `Local.xcconfig` holds your signing team and app ID. It is created for you and ignored by git.
+- To bump the release version, change `MARKETING_VERSION` in `project.yml`. The build number and commit fill
+  themselves in. Both show at the bottom of the phone's first screen and under **More** on the Mac.
 - The 3D view uses [three.js](Viewer/vendor/LICENSE) (MIT).
 
 ## License
