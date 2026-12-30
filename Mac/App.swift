@@ -66,8 +66,9 @@ struct Controls: View {
 
     private var active: some View {
         VStack(alignment: .leading, spacing: 10) {
+            RingRow(s: walk.state)
             if let h = walk.state.holdStill {
-                HStack { ProgressView().controlSize(.small); Text("Hold still, about \(walk.state.holdLeft) s. \(h)").font(.headline) }
+                VStack(spacing: 2) { Text("Hold still").font(.headline); Text(h).foregroundStyle(.secondary) }.multilineTextAlignment(.center).frame(maxWidth: .infinity)
             } else if !walk.tracking {
                 Label("Phone has lost its place", systemImage: "exclamationmark.triangle").font(.headline)
             }

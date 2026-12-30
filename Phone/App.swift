@@ -47,6 +47,7 @@ struct WalkScreen: View {
             }.padding().background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).padding()
         }
         .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
+        .overlay { RingStage(s: t.state) }
         .overlay(alignment: .topLeading) { if !t.state.walking { Button("Done") { t.goHome() }.buttonStyle(.bordered).padding() } }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
     }

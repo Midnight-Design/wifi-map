@@ -36,11 +36,12 @@ struct MacWaiting: View {
     var body: some View { if t.mac { Label("Mac connected. It takes over after this one, and gets a copy.", systemImage: "laptopcomputer").font(.callout).foregroundStyle(.secondary) } }
 }
 
+/// The words that go with the ring over the camera.
 struct HoldStill: View {
     let s: WalkState
     var body: some View {
-        Text("Hold still, about \(max(1, s.holdLeft)) s").font(.title.bold()).monospacedDigit()
-        HStack { ProgressView(); Text(s.holdStill ?? "") }
+        Text("Hold still").font(.title.bold())
+        Text(s.holdStill ?? "").multilineTextAlignment(.center)
     }
 }
 
@@ -67,6 +68,7 @@ struct Scan: View {
             }.buttonStyle(.bordered).tint(.white).padding(6).background(.ultraThinMaterial, in: Capsule()).padding()
         }
         .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
+        .overlay { RingStage(s: t.state, shown: t.together && t.phase == .between) }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
         .alert(title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
             Button(a == .cancel ? "Throw away everything" : "Throw away and rescan", role: .destructive) {
@@ -225,5 +227,30 @@ struct RoomView: UIViewRepresentable {
         func captureSession(_ s: RoomCaptureSession, didProvide i: RoomCaptureSession.Instruction) { tell { $0.roomAdvice(i) } }
         // The session can end by itself, for example in the dark, without the view reporting it.
         func captureSession(_ s: RoomCaptureSession, didEndWith d: CapturedRoomData, error: Error?) { if let error { tell { $0.roomFailed(error) } } }
+    }
+}
+
+/// The ring over the camera. Once it closes, its dot lands on the small map, whose middle is where the user stands.
+struct RingStage: View {
+    let s: WalkState
+    var shown = true
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        GeometryReader { g in
+            RingHost(s: s, shown: shown, stays: still ? 1.3 : 1.7) { ring, now in
+                let map = CGPoint(x: g.size.width - 16 - 75, y: 16 + 75), wide = g.size.width > g.size.height
+                let size = min(180, g.size.height * 0.4)
+                // Between the small map and the panel in portrait. In landscape the panel fills the screen, and only its left side has no words.
+                let home = wide ? CGPoint(x: 24 + size / 2, y: 64 + size / 2) : CGPoint(x: g.size.width / 2, y: 182 + size / 2)
+                let age = ring.phase == .saved && !still ? now - ring.ended - ScanRing.closing : 0
+                let x = min(1, max(0, (age - 0.6) / 0.4)), go = x * x * (3 - 2 * x), landed = min(1, max(0, (age - 1) / 0.35))
+                ZStack {
+                    RingFace(ring: ring, now: now, size: size, onCamera: true)
+                        .scaleEffect(1 - 0.94 * go).opacity(landed > 0 ? 0 : 1)
+                        .position(x: home.x + (map.x - home.x) * go, y: home.y + (map.y - home.y) * go - 30 * sin(.pi * go))
+                    if landed > 0 { Circle().stroke(RingFace.mint, lineWidth: 3 * (1 - landed)).frame(width: 12 + 60 * landed).position(map) }
+                }
+            }
+        }.allowsHitTesting(false)
     }
 }
