@@ -92,9 +92,9 @@ export function bounds(levels, extra = []) {
 export function thin(points, size = 0.3) {
   const bins = new Map();
   for (const p of points) {
-    const k = Math.round(p.x / size) + ',' + Math.round(p.z / size);
-    const b = bins.get(k) ?? { x: 0, z: 0, v: 0, n: 0 };
-    b.x += p.x; b.z += p.z; b.v += p.v; b.n++; bins.set(k, b);
+    const k = Math.round(p.x / size) * 1e6 + Math.round(p.z / size); let b = bins.get(k);
+    if (!b) bins.set(k, b = { x: 0, z: 0, v: 0, n: 0 });
+    b.x += p.x; b.z += p.z; b.v += p.v; b.n++;
   }
   return [...bins.values()].map(b => ({ x: b.x / b.n, z: b.z / b.n, v: b.v / b.n }));
 }
@@ -104,9 +104,9 @@ export function thin(points, size = 0.3) {
 const known = new WeakMap();
 function sides(level, pts) {
   let k = known.get(pts); if (k?.level === level) return k;
-  const lines = [...level.walls, ...level.gaps.filter(g => g.kind !== 'window')].map(({ a: [ax, az], b: [bx, bz] }) => ({ ax, az, bx, bz, ux: bx - ax, uz: bz - az })), n = lines.length;
+  const lines = [...level.walls, ...level.gaps.filter(g => g.kind !== 'window')].map(({ a: [ax, az], b: [bx, bz] }) => ({ ax, az, bx, bz, ux: bx - ax, uz: bz - az, z0: Math.min(az, bz), z1: Math.max(az, bz) })), n = lines.length;
   k = { level, lines, walls: level.walls.length, of: new Float64Array(pts.length * n), here: new Float64Array(n) };
-  pts.forEach((p, i) => lines.forEach((s, j) => { k.of[i * n + j] = s.ux * (p.z - s.az) - s.uz * (p.x - s.ax); }));
+  for (let i = 0, o = 0; i < pts.length; i++) for (let j = 0; j < n; j++) { const p = pts[i], s = lines[j]; k.of[o++] = s.ux * (p.z - s.az) - s.uz * (p.x - s.ax); }
   known.set(pts, k); return k;
 }
 /** Whether the line between two points on opposite sides of a wall passes through it, not beside it. */
@@ -131,29 +131,95 @@ export function estimate(level, pts, x, z) {
     near.push(d, p.v);
     if (d < a) { third = b; b = a; a = d; } else if (d < b) { third = b; b = d; } else if (d < third) third = d;
   }
-  // Never much wider than the nearest reading, or a value would leak through a wall.
-  const sigma = Math.min(BLUR[1], Math.max(BLUR[0], Math.min(third * 0.6, Math.max(0.6, a * 0.8)))), best = a;
-  let sw = 0, sv = 0;
-  for (let i = 0; i < near.length; i += 2) {
-    const d = near[i], w = Math.exp(-d * d / (2 * sigma * sigma)) + 1e-6 / (1 + d);
-    sw += w; sv += w * near[i + 1];
-  }
-  return sw ? { v: sv / sw, c: best < 1 ? 1 : Math.max(0, 1 - (best - 1) / (REACH - 1)) } : null;
+  const s2 = spread(a, third), far = a * a + SKIP * s2; let sw = 0, sv = 0;
+  for (let i = 0; i < near.length; i += 2) { const w = weight(near[i], far, s2); sw += w; sv += w * near[i + 1]; }
+  return sw ? { v: sv / sw, c: trust(a) } : null;
+}
+/** Smoothing for the nearest and third-nearest distance, as twice its square. Never much wider than the nearest reading, or a value would leak through a wall. */
+function spread(a, third) { const s = Math.min(BLUR[1], Math.max(BLUR[0], Math.min(third * 0.6, Math.max(0.6, a * 0.8)))); return 2 * s * s; }
+const SKIP = 23;   // where a reading counts a ten-billionth of the nearest one, the slow part is left out
+const weight = (d, far, s2) => (d * d < far ? Math.exp(-d * d / s2) : 0) + 1e-6 / (1 + d);
+const trust = a => a < 1 ? 1 : Math.max(0, 1 - (a - 1) / (REACH - 1));
+
+/** Which cells have their middle on the floor. The same for every band, so it is kept with the storey. */
+const plans = new WeakMap();
+function plan(level, b, nx, nz) {
+  let p = plans.get(level); if (p?.b === b) return p.on;
+  const on = new Uint8Array(nx * nz);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) on[j * nx + i] = !level.floors.length || level.floors.some(f => inside(f, b.x0 + (i + 0.5) * CELL, b.z0 + (j + 0.5) * CELL)) ? 1 : 0;
+  plans.set(level, { b, on }); return on;
 }
 
-/** Grid over one storey. `v` is NaN where unknown; `in` marks cells that are indoors. */
+/** The run of cells along a row that wall `s` hides from a reading, left in `run`. `side` is which side the reading is on. */
+const run = { from: 0, to: 0 };
+function hidden(s, side, px, pz, z, x0, i0, i1) {
+  // Hidden means past the wall's line and between its two ends, seen from the reading: three limits, each k * dx + m > 0.
+  const sign = side > 0 ? 1 : -1, dz = z - pz; let lo = -Infinity, hi = Infinity; run.from = 1; run.to = 0;
+  for (let e = 0; e < 3; e++) {
+    const k = sign * (e === 0 ? s.uz : e === 1 ? pz - s.az : s.bz - pz), m = sign * (e === 0 ? s.uz * (px - s.ax) - s.ux * (z - s.az) : e === 1 ? dz * (s.ax - px) : dz * (px - s.bx));
+    if (k > 0) lo = Math.max(lo, -m / k); else if (k < 0) hi = Math.min(hi, -m / k); else if (m <= 0) return;
+  }
+  let from = Math.max(i0, Math.ceil((px + lo - x0) / CELL - 0.5 - 1e-6)), to = Math.min(i1, Math.floor((px + hi - x0) / CELL - 0.5 + 1e-6));
+  // A cell right on a limit could round either way, so `estimate`'s own test settles the ends.
+  while (from <= to && !hides(s, side, px, pz, x0 + (from + 0.5) * CELL, z)) from++;
+  while (from < to && !hides(s, side, px, pz, x0 + (to + 0.5) * CELL, z)) to--;
+  run.from = from; run.to = to;
+}
+const hides = (s, side, px, pz, x, z) => side * (s.ux * (z - s.az) - s.uz * (x - s.ax)) < 0 && through(s, px, pz, x - px, z - pz);
+
+const DOOR = 1024;   // set after the walls are counted: a way through, so none of them count
+/** Distances from one reading to a run of cells, counting the walls between, and each cell's three nearest so far. */
+function measure(far, o, i0, i1, x0, px, dz2, hid, a1, a2, a3) {
+  for (let i = i0; i <= i1; i++) {
+    const dx = x0 + (i + 0.5) * CELL - px, dd = dx * dx + dz2, d = dd > REACH * REACH ? Infinity : Math.sqrt(dd) + (hid[i] < DOOR ? WALL_COST * hid[i] : 0);
+    far[o + i] = d; if (d >= a3[i] || d > REACH) continue;
+    if (d < a1[i]) { a3[i] = a2[i]; a2[i] = a1[i]; a1[i] = d; } else if (d < a2[i]) { a3[i] = a2[i]; a2[i] = d; } else a3[i] = d;
+  }
+}
+/** Adds one reading to the averages of a run of cells. */
+function add(far, o, i0, i1, value, cut, s2, sw, sv) {
+  for (let i = i0; i <= i1; i++) { const d = far[o + i]; if (d > REACH) continue; const w = weight(d, cut[i], s2[i]); sw[i] += w; sv[i] += w * value; }
+}
+
+/** `estimate` at the middle of every cell. Goes row by row, because along a row the cells a wall hides from a
+ *  reading are one unbroken run, so its two ends settle the wall test for all of them. The loops over cells are
+ *  small functions of their own: the browser speeds those up almost at once, and this runs only once per walk. */
+function sweep(level, pts, b, nx, nz, on, v, c, indoors) {
+  const { lines, walls, of } = sides(level, pts), n = lines.length, near = new Float64Array(nx * pts.length), hid = new Uint16Array(nx);
+  const [a1, a2, a3, cut, s2, sw, sv] = Array.from({ length: 7 }, () => new Float64Array(nx)), i0 = new Int32Array(pts.length), i1 = new Int32Array(pts.length);
+  // Walls too far from a reading to stand between it and anything in reach are left out.
+  const close = pts.map((p, q) => { const l = []; for (let w = 0; w < n; w++) if (of[q * n + w] && apart(p, lines[w]) < REACH * REACH) l.push(w); return l; });
+  for (let j = 0; j < nz; j++) {
+    const z = b.z0 + (j + 0.5) * CELL, row = on.subarray(j * nx, j * nx + nx), first = row.indexOf(1), last = row.lastIndexOf(1); if (first < 0) continue;
+    a1.fill(Infinity); a2.fill(Infinity); a3.fill(Infinity); sw.fill(0); sv.fill(0);
+    for (let q = 0; q < pts.length; q++) {
+      const { x, z: pz } = pts[q], dz = z - pz, half = Math.sqrt(REACH * REACH - dz * dz);   // not a number when out of reach
+      i0[q] = Math.max(first, Math.floor((x - half - b.x0) / CELL - 0.5)); i1[q] = half >= 0 ? Math.min(last, Math.ceil((x + half - b.x0) / CELL - 0.5)) : -1;
+      if (i0[q] > i1[q] || i1[q] < 0) { i1[q] = -1; continue; }
+      let any = false; const z0 = Math.min(z, pz), z1 = Math.max(z, pz);
+      for (const w of close[q]) { if (lines[w].z1 < z0 || lines[w].z0 > z1) continue; hidden(lines[w], of[q * n + w], x, pz, z, b.x0, i0[q], i1[q]); for (let i = run.from; i <= run.to; i++) { hid[i] = w < walls ? hid[i] + 1 : DOOR; any = true; } }
+      measure(near, q * nx, i0[q], i1[q], b.x0, x, dz * dz, hid, a1, a2, a3);
+      if (any) hid.fill(0);
+    }
+    for (let i = first; i <= last; i++) { s2[i] = spread(a1[i], a3[i]); cut[i] = a1[i] * a1[i] + SKIP * s2[i]; }
+    for (let q = 0; q < pts.length; q++) if (i1[q] >= 0) add(near, q * nx, i0[q], i1[q], pts[q].v, cut, s2, sw, sv);
+    for (let i = first; i <= last; i++) {
+      const k = j * nx + i; if (!on[k] || !level.floors.length && !sw[i]) continue;
+      indoors[k] = 1; if (sw[i]) { v[k] = sv[i] / sw[i]; c[k] = trust(a1[i]); }
+    }
+  }
+}
+/** Distance from a point to a wall, squared. */
+function apart(p, s) {
+  const t = Math.min(1, Math.max(0, ((p.x - s.ax) * s.ux + (p.z - s.az) * s.uz) / (s.ux * s.ux + s.uz * s.uz) || 0));
+  return (s.ax + s.ux * t - p.x) ** 2 + (s.az + s.uz * t - p.z) ** 2;
+}
+
+/** Grid over one storey. `v` is NaN where unknown; `in` marks cells that are indoors; `pts` is the thinned readings, for `estimate`. */
 export function grid(level, points, b) {
   const nx = Math.ceil((b.x1 - b.x0) / CELL), nz = Math.ceil((b.z1 - b.z0) / CELL);
   const v = new Float32Array(nx * nz).fill(NaN), c = new Float32Array(nx * nz), indoors = new Uint8Array(nx * nz);
-  const pts = thin(points);
-  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-    const x = b.x0 + (i + 0.5) * CELL, z = b.z0 + (j + 0.5) * CELL, k = j * nx + i;
-    if (level.floors.length && !level.floors.some(f => inside(f, x, z))) continue;
-    const e = estimate(level, pts, x, z);
-    if (!level.floors.length && !e) continue;
-    indoors[k] = 1;
-    if (e) { v[k] = e.v; c[k] = e.c; }
-  }
+  const pts = thin(points); sweep(level, pts, b, nx, nz, plan(level, b, nx, nz), v, c, indoors);
   // Carry the values two cells past the walls, so the picture can be trimmed to the exact outline.
   for (let ring = 0; ring < 2; ring++) {
     const was = indoors.slice();
@@ -166,21 +232,22 @@ export function grid(level, points, b) {
       if (near) indoors[k] = 2; if (n) { v[k] = sv / n; c[k] = sc / n; }
     }
   }
-  return { nx, nz, v, c, in: indoors };
+  return { nx, nz, v, c, in: indoors, pts };
 }
 
 /** The same grid with softened edges, for drawing. Readings shown as text use the original. */
 export function soften(g, r = 2) {
-  const v = new Float32Array(g.v.length).fill(NaN), c = new Float32Array(g.c.length);
-  for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
-    const k = j * g.nx + i; if (!g.in[k]) continue;
-    let sw = 0, sc = 0, vw = 0, sv = 0;
-    for (let b = Math.max(0, j - r); b <= Math.min(g.nz - 1, j + r); b++) for (let a = Math.max(0, i - r); a <= Math.min(g.nx - 1, i + r); a++) {
-      const q = b * g.nx + a; if (!g.in[q]) continue;
-      const w = Math.exp(-((a - i) ** 2 + (b - j) ** 2) / (r * r)); sw += w;
-      if (!Number.isNaN(g.v[q])) { sc += w * g.c[q]; vw += w; sv += w * g.v[q]; }
-    }
-    if (vw) { v[k] = sv / vw; c[k] = sc / sw; }
-  }
+  const { nx, nz } = g, n = 2 * r + 1, v = new Float32Array(g.v.length).fill(NaN), c = new Float32Array(g.c.length);
+  const kernel = Float64Array.from({ length: n * n }, (_, k) => Math.exp(-((k % n - r) ** 2 + (Math.floor(k / n) - r) ** 2) / (r * r)));
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) if (g.in[j * nx + i]) blur(g, i, j, r, kernel, v, c);
   return { ...g, v, c };
+}
+function blur({ nx, nz, v, c, in: indoors }, i, j, r, kernel, outV, outC) {
+  const a0 = Math.max(0, i - r), a1 = Math.min(nx - 1, i + r), b1 = Math.min(nz - 1, j + r); let sw = 0, sc = 0, vw = 0, sv = 0;
+  for (let b = Math.max(0, j - r); b <= b1; b++) for (let a = a0, q = b * nx + a, o = (b - j + r) * (2 * r + 1) + a - i + r; a <= a1; a++, q++, o++) {
+    if (!indoors[q]) continue;
+    const w = kernel[o], h = v[q]; sw += w;
+    if (h === h) { sc += w * c[q]; vw += w; sv += w * h; }
+  }
+  if (vw) { outV[j * nx + i] = sv / vw; outC[j * nx + i] = sc / sw; }
 }

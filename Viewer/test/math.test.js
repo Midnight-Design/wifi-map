@@ -26,6 +26,26 @@ test('a reading does not leak through a wall', () => {
   assert.ok(estimate(L[0], pts, 7.4, 1).v < -70);
 });
 
+test('the map and the cutaway agree in every cell, also where a line just touches the end of a wall', () => {
+  let seed = 5; const rnd = n => (seed = seed * 16807 % 2147483647) % n;
+  for (const step of [0.25, 0.0371]) for (const l of L) {
+    const pts = Array.from({ length: 120 }, () => ({ x: rnd(12 / step) * step, z: rnd(9 / step) * step, v: -40 - rnd(50) })), b = bounds(L), g = grid(l, pts, b); let seen = 0;
+    g.in.forEach((on, k) => {
+      if (on !== 1) return;
+      const e = estimate(l, g.pts, b.x0 + (k % g.nx + 0.5) * CELL, b.z0 + (Math.floor(k / g.nx) + 0.5) * CELL); seen++;
+      if (!e) return assert.ok(Number.isNaN(g.v[k]));
+      assert.ok(Math.abs(e.v - g.v[k]) < 1e-4 && Math.abs(e.c - g.c[k]) < 1e-6, `cell ${k}: ${g.v[k]} on the map, ${e.v} in the cutaway`);
+    });
+    assert.ok(seen > 4000);
+  }
+});
+
+test('a stack of doors in one wall is still a way through', () => {
+  const seg = kind => ({ kind, a: [2, 0], b: [2, 4], y0: 0, y1: 2 }), l = { walls: [seg('wall')], gaps: Array.from({ length: 64 }, () => seg('door')), floors: [[[0, 0], [4, 0], [4, 4], [0, 4]]] }, b = bounds([l]), g = grid(l, [{ x: 1, z: 2, v: -50 }], b);
+  const i = Math.floor((3 - b.x0) / CELL), j = Math.floor((2 - b.z0) / CELL), e = estimate(l, g.pts, b.x0 + (i + 0.5) * CELL, b.z0 + (j + 0.5) * CELL);
+  assert.ok(e.c > 0.5 && Math.abs(g.c[j * g.nx + i] - e.c) < 1e-6);
+});
+
 test('far from every reading is unknown', () => {
   assert.equal(estimate(L[0], [{ x: 1, z: 1, v: -40 }], 11, 8), null);
 });
