@@ -1,3 +1,5 @@
+import { match } from './heard.js';
+
 const middle = b => b?.toLowerCase().split(':').slice(2, 5).join(':');   // the same for every radio in one box
 
 /** Places where the device moved to another band or access point, with what it cost.
@@ -17,9 +19,14 @@ export function roams(live) {
 }
 const side = q => ({ band: q.band, ch: q.ch, rssi: q.rssi, bssid: q.bssid });
 
+/** Times of different walks overlap, so each gets its own stretch. */
+function joined(list) {
+  const with_ = list.filter(s => s.heard?.length); if (!with_.length) return {};
+  return { heard: with_.flatMap((s, i) => s.heard.map(h => ({ ...h, t: h.t + i * 1e10 }))), matched: [...new Set(with_.flatMap(s => s.matched))] };
+}
 /** Every walk of a house as one, so each band can be walked separately. */
 export const combine = list => ({
   id: 'all', name: 'All walks together', house: list[0].house, ownNames: [...new Set(list.flatMap(s => s.ownNames))],
-  live: list.flatMap(s => s.live), stops: list.flatMap(s => s.stops), path: list.flatMap(s => s.path),
+  live: list.flatMap(s => s.live), ...joined(list.map(match)), stops: list.flatMap(s => s.stops), path: list.flatMap(s => s.path),
   aps: list.find(s => s.aps.length)?.aps ?? [], roams: list.flatMap(s => roams(s.live)),
 });

@@ -31,6 +31,7 @@ phone: check
 	PHONE="$$ID" python3 tools/install-phone.py "build/dd-ios/Build/Products/Release-iphoneos/$(APP)"
 test:
 	npm test
+	python3 -m unittest discover -s tools/test
 	cd SurveyKit && xcrun swift test
 demo:
 	@echo "Open http://localhost:8123/?demo"; python3 -m http.server 8123 --bind 127.0.0.1 -d Viewer

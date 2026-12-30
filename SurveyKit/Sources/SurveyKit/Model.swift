@@ -63,7 +63,7 @@ public struct Pose: Codable, Equatable, Sendable {
 }
 
 /// One reading of the connected network, several times a second.
-public struct LiveSample: Codable, Equatable, Sendable {
+public struct LiveSample: Codable, Equatable, Sendable, Placed {
     /// Uptime of the device that recorded it, seconds.
     public var t: Double
     public var p: [Float]?
@@ -110,6 +110,36 @@ public struct Stop: Codable, Equatable, Sendable {
     public init(p: [Float], nets: [Network], down: Double?, bssid: String?, t: Double?) { self.p = p; self.nets = nets; self.down = down; self.bssid = bssid; self.t = t }
 }
 
+/// Something a USB Wi-Fi adapter heard while the user kept walking: a network, or one of the
+/// user's own devices talking to `bssid`.
+public struct Heard: Codable, Equatable, Sendable, Placed {
+    public var t: Double
+    public var p: [Float]?
+    public var bssid: String
+    public var device: String?
+    public var band: String
+    public var ch: Int
+    public var rssi: Int
+    public var ssid: String?
+    public var width: Int?
+    /// How much of the time the access point says its channel is in use, in percent, and how many devices have joined it.
+    public var busy: Int?
+    public var joined: Int?
+    /// Networks heard in one round over the channels share this.
+    public var sweep: Int?
+    public init(t: Double, p: [Float]? = nil, bssid: String, device: String? = nil, band: String, ch: Int, rssi: Int,
+                ssid: String? = nil, width: Int? = nil, busy: Int? = nil, joined: Int? = nil, sweep: Int? = nil) {
+        self.t = t; self.p = p; self.bssid = bssid; self.device = device; self.band = band; self.ch = ch; self.rssi = rssi
+        self.ssid = ssid; self.width = width; self.busy = busy; self.joined = joined; self.sweep = sweep
+    }
+}
+
+/// A reading that gets its place from the phone afterwards.
+public protocol Placed {
+    var t: Double { get }
+    var p: [Float]? { get set }
+}
+
 public struct AccessPoint: Codable, Equatable, Sendable {
     public var name: String
     public var p: [Float]
@@ -133,11 +163,14 @@ public struct Survey: Codable, Equatable, Sendable {
     public var stops: [Stop] = []
     public var aps: [AccessPoint] = []
     public var path: [[Float]] = []
+    /// From a USB Wi-Fi adapter. Nil on walks without one.
+    public var heard: [Heard]?
     /// Removes everything recorded at or after a Mac time.
     public mutating func discard(since t: Double) {
         live.removeAll { $0.t >= t }
         stops.removeAll { ($0.t ?? -.infinity) >= t }
         aps.removeAll { ($0.t ?? -.infinity) >= t }
+        heard?.removeAll { $0.t >= t }
     }
     /// Uptimes mean nothing after a restart, so readings from an earlier sitting are
     /// moved out of reach of `discard`.
@@ -145,6 +178,7 @@ public struct Survey: Codable, Equatable, Sendable {
         for i in live.indices { live[i].t -= 1e9 }
         for i in stops.indices { stops[i].t = nil }
         for i in aps.indices { aps[i].t = nil }
+        for i in (heard ?? []).indices { heard![i].t -= 1e9 }
         return self
     }
     public init(id: UUID = UUID(), name: String, date: Date = Date(), house: UUID, ownNames: [String]) {

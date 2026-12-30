@@ -5,16 +5,18 @@ import WebKit
 @main
 struct WiFiMapApp: App {
     @StateObject private var walk = Walk(link: USBLink(), radio: Radio())
+    @StateObject private var adapter = Adapter()
     @AppStorage("guideSeen") private var guideSeen = false
     var body: some Scene {
         Window("WiFi Map", id: "main") {
             HStack(spacing: 0) {
-                Controls(walk: walk).frame(width: 236).background(Color(red: 0.047, green: 0.06, blue: 0.078)).overlay(alignment: .top) { ScanBar(s: walk.state) }
+                Controls(walk: walk, adapter: adapter).frame(width: 236).background(Color(red: 0.047, green: 0.06, blue: 0.078)).overlay(alignment: .top) { ScanBar(s: walk.state) }
                 MapView(walk: walk)
             }
             .frame(minWidth: 1080, minHeight: 680)
             .background(Color(red: 0.063, green: 0.078, blue: 0.098).ignoresSafeArea())
             .preferredColorScheme(.dark)
+            .onAppear { adapter.onHeard = { [walk] in walk.hear($0) }; adapter.names = { [walk] in walk.names }; adapter.begin() }
             .sheet(isPresented: Binding(get: { !guideSeen }, set: { guideSeen = !$0 })) { Guide { guideSeen = true }.frame(width: 520, height: 620) }
         }
         .windowStyle(.hiddenTitleBar)
@@ -23,6 +25,7 @@ struct WiFiMapApp: App {
 
 struct Controls: View {
     @ObservedObject var walk: Walk
+    @ObservedObject var adapter: Adapter
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             // Only what still needs doing. A finished checklist is clutter.
@@ -36,13 +39,14 @@ struct Controls: View {
             Color.clear.overlay(alignment: .bottom) {
                 ZStack(alignment: .bottom) { Color.clear; if walk.state.walking, !walk.connected { WarningPill(text: "iPhone disconnected") } else { TroublePills(s: walk.state) } }.animation(.easeOut(duration: 0.5), value: walk.state.trouble)
             }
+            AdapterStatus(adapter: adapter)
             if let s = walk.signal, let r = s.rssi {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(r) dBm").font(.title.weight(.semibold)).monospacedDigit()
                     Text("\(s.band) GHz, channel \(s.ch)" + (s.rtt.map { ", \(Int($0)) ms" } ?? "")).foregroundStyle(.secondary)
                 }
             }
-            Menu("More") { Button("Walks") { listing = true }; Button("How it works") { UserDefaults.standard.set(false, forKey: "guideSeen") }; Button("Print markers", action: walk.printMarkers); Button("Show files", action: walk.showFiles); Divider(); Text(Version.text) }.menuStyle(.borderlessButton).fixedSize().foregroundStyle(.secondary)
+            Menu("More") { Button("Walks") { listing = true }; Button("How it works") { UserDefaults.standard.set(false, forKey: "guideSeen") }; Button("Print markers", action: walk.printMarkers); Button("Show files", action: walk.showFiles); if adapter.stage != .absent { Toggle("Use the USB Wi-Fi adapter", isOn: $adapter.enabled) }; Divider(); Text(Version.text) }.menuStyle(.borderlessButton).fixedSize().foregroundStyle(.secondary)
         }.padding(18)
         .sheet(isPresented: $listing) { WalkList(walk: walk, open: { walk.onSaved?($0); listing = false }, close: { listing = false }).frame(width: 460, height: 520) }
     }

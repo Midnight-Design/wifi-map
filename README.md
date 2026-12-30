@@ -74,11 +74,39 @@ the signal and hands it to the app. iOS does not let an app add a shortcut by it
 `make phone` makes and signs the shortcut, which needs a Mac signed in to iCloud. Without that, the app shows
 how to make it by hand. This is new, and how often it can read varies.
 
+### USB Wi-Fi adapter (optional)
+
+A USB Wi-Fi adapter on the Mac listens the whole time you walk, so you also get:
+
+- Every network it hears, every few seconds, without stopping
+- How much of the time each channel is in use, when the access point says so
+- Where your own devices are: turn on **See other devices** under **View options**
+
+Only devices on your own networks are recorded, going by the network name. If a neighbor uses the very same name, theirs count too.
+
+macOS has no drivers for these adapters, so the app runs yours in a small Linux machine.
+OrbStack shares your Mac's files with that machine. The scanner itself runs with them hidden, and does not start if it cannot hide them.
+
+1. Install [OrbStack](https://orbstack.dev) with `brew install orbstack` and open it once. It is free for personal use.
+2. Plug in the adapter. WiFi Map notices it. Click **Set up**.
+3. Wait for "is listening", then walk as usual.
+
+| Adapter | Bands | |
+|---|---|---|
+| Netgear A6210 | 2.4 and 5 GHz | Tested |
+| Netgear A8000, and most others with the MT7921AU chip | 2.4, 5 and 6 GHz | Should work, not tested yet |
+
+If you also use Docker Desktop, OrbStack makes itself the default for `docker`. To undo that, run
+`orbctl config set docker.set_context false` and `docker context use desktop-linux`.
+
 ## Privacy
 
 Everything stays on your devices. The two apps talk over the cable only, so your floor plan is never
 reachable from the Wi-Fi network. The one outside connection is the speed test, which downloads from
-Cloudflare and can be turned off. The phone's lag test pings your own router.
+Cloudflare and can be turned off. Setting up a USB adapter downloads Linux and its drivers once. The phone's lag test pings your own router.
+
+A USB adapter picks up which devices talk to which access point, never what they say. Only devices on the
+networks you named are kept. Everyone else's are dropped before they reach the app.
 
 ## For developers
 

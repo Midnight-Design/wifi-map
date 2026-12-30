@@ -79,7 +79,7 @@ public struct Joiner {
     public var track = PoseTrack()
     public var clock = ClockSync()
     public private(set) var dropped = 0
-    private var waiting: [LiveSample] = []
+    private var waiting: [LiveSample] = [], overheard: [Heard] = []
     /// Added to the phone camera's position. The laptop's antennas sit about this far below the phone's camera.
     /// Sideways offset is ignored: it is smaller than the tracking error.
     public var offset = SIMD3<Float>(0, -0.15, 0)
@@ -98,23 +98,29 @@ public struct Joiner {
     public func placed(since t: Double) -> Bool { clock.offset.map { track.placed(since: t + $0) } ?? false }
 
     public mutating func add(_ s: LiveSample) { waiting.append(s) }
+    public mutating func add(_ h: [Heard]) { overheard += h }
 
     /// Forgets positions and waiting readings since a phone time. Returns the matching Mac time.
     public mutating func discard(since phone: Double) -> Double? {
         guard let o = clock.offset else { return nil }
-        track.discard(since: phone); waiting.removeAll { $0.t >= phone - o }
+        track.discard(since: phone); waiting.removeAll { $0.t >= phone - o }; overheard.removeAll { $0.t >= phone - o }
         return phone - o
     }
 
     public mutating func drain(now: Double) -> [LiveSample] {
-        var out: [LiveSample] = [], keep: [LiveSample] = []
-        for var s in waiting {
+        let r = place(waiting, now); waiting = r.waiting; dropped += r.lost; return r.placed
+    }
+    public mutating func drainHeard(now: Double) -> [Heard] {
+        let r = place(overheard, now); overheard = r.waiting; return r.placed
+    }
+    private func place<T: Placed>(_ all: [T], _ now: Double) -> (placed: [T], waiting: [T], lost: Int) {
+        var out: [T] = [], keep: [T] = [], lost = 0
+        for var s in all {
             if let p = position(macTime: s.t) { s.p = p.array; out.append(s); continue }
             let caughtUp = clock.offset.map { (track.latest ?? -.infinity) > s.t + $0 } ?? false
-            if caughtUp || now - s.t > 5 { dropped += 1 } else { keep.append(s) }
+            if caughtUp || now - s.t > 5 { lost += 1 } else { keep.append(s) }
         }
-        waiting = keep
-        return out
+        return (out, keep, lost)
     }
 }
 

@@ -28,13 +28,21 @@ then use it to decide where to add access points (APs).
 | No AP planner yet | One AP in one place cannot separate distance, wall and floor loss, so advice would be a guess. Moving the AP to candidate spots and walking each is the reliable way. |
 | No before/after slider yet | Walks can already be switched in the viewer. |
 | No T265, Flipper Zero or Windows VM | The iPhone covers position; the Flipper board sees only 2.4 GHz. |
+| A USB adapter runs in a Linux machine in OrbStack | macOS has no driver for one. Docker Desktop's Linux has Wi-Fi switched off (checked in 4.67), and Apple's own USB passthrough needs macOS 27 and an entitlement a free account may not get. |
+| That machine is not isolated, and the scanner hides the Mac's files from itself | OrbStack gives USB devices only to machines that are not isolated. Hiding the shared folders keeps mistakes in the scanner away from them. It is not a wall: the scanner runs as root. |
+| The adapter only adds, and the Mac's readings stay the reference | Two receivers disagree by several dB. The adapter is matched to the Mac band by band within each walk, and a band that cannot be matched is not used for our own signal. |
+| Only devices on the user's own networks are recorded | Finding a neighbor's phone is not what this is for. The scanner drops them before anything is stored. A network is the user's by its name, so a neighbor using the very same name cannot be told apart. |
+| A location is shown with its likely error, or not at all | Neighbors are only heard from one side, which often leaves many places equally likely. |
 
-Interference is worked out from channel overlap and neighbor strength. macOS does
-not report how busy each neighbor is, so a loud idle network looks worse than it is.
+Interference is worked out from channel overlap and neighbor strength, so a loud idle network looks
+worse than it is. With a USB adapter, Channels also shows how busy access points say their channel is.
 
 Unmeasured areas are always hatched, never filled in with a guess.
 
 ## Not yet proven
+
+Where devices are, in a real house: an A6210 does hear them, but so far only the example data has checked the places.
+The A8000 and 6 GHz through an adapter have not been tried.
 
 The signal shortcut on a real walk: how many readings a second it gives, and whether
 iOS keeps it running for a whole house.
