@@ -15,7 +15,7 @@ def reader():
     for line in c.makefile():
         m = json.loads(line)
         if "ping" in m: send("pong", {"id": m["ping"]["id"], "phone": clock()})
-        elif "state" in m: state.update(m["state"]["_0"]); state.setdefault("holdStill", None); state["hold"] = "holdStill" in m["state"]["_0"]
+        elif "state" in m: state.update(m["state"]["_0"]); state.setdefault("holdStill", None); state["hold"] = "holdStill" in m["state"]["_0"]; state["trouble"] = m["state"]["_0"].get("trouble")
         elif "orb" in m: state["orbs"] = state.get("orbs", 0) + 1
 threading.Thread(target=reader, daemon=True).start()
 together = "--together" in sys.argv   # the house arrives only at the end, as in a one-pass scan

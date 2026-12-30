@@ -41,10 +41,12 @@ public struct PoseTrack {
         return simd_mix(a.p.vec3, b.p.vec3, SIMD3(repeating: Float((t - a.t) / (b.t - a.t))))
     }
 
+    /// How far the phone may stray during a scan, in metres. The phone shows this limit too.
+    public static let reach: Float = 0.8
     public enum Rest: Equatable { case at(SIMD3<Float>), moved, unknown }
     /// Where the phone stood during a scan. Tracking may drop out for part of it, and
     /// positions arrive in batches, so this never depends on one instant.
-    public func rest(from a: Double, to b: Double, slack: Double = 5, reach: Float = 0.8) -> Rest {
+    public func rest(from a: Double, to b: Double, slack: Double = 5, reach: Float = PoseTrack.reach) -> Rest {
         let near = poses.drop { $0.t < a - slack }.prefix { $0.t <= b + slack }.filter(\.ok)
         var use = near.filter { $0.t >= a && $0.t <= b }
         if use.count < 5 {
@@ -55,7 +57,9 @@ public struct PoseTrack {
             return .at((before.p.vec3 + after.p.vec3) / 2)
         }
         func mid(_ i: Int) -> Float { let v = use.map { $0.p[i] }.sorted(); return v[v.count / 2] }
-        let m = SIMD3(mid(0), mid(1), mid(2)), off = use.filter { simd_distance($0.p.vec3, m) > reach }.count
+        let m = SIMD3(mid(0), mid(1), mid(2)), first = use[use.startIndex].p.vec3
+        // Near where it began also counts, because that is the distance the user is shown.
+        let off = min(use.filter { simd_distance($0.p.vec3, m) > reach }.count, use.filter { simd_distance($0.p.vec3, first) > reach }.count)
         return off * 10 > use.count ? .moved : .at(m)
     }
     /// Whether the phone knew where it was at some point since `t`.

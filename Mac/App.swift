@@ -33,7 +33,10 @@ struct Controls: View {
             if !walk.namesAllowed { todo("Allow location access", "macOS hides Wi-Fi names without it.", "location"); Button("Open Location Settings", action: walk.openLocationSettings) }
             if walk.state.walking { active } else { setup }
             if let n = walk.state.note { Text(n).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            Spacer()
+            // The empty space, so a warning moves nothing.
+            Color.clear.overlay(alignment: .bottom) {
+                ZStack(alignment: .bottom) { Color.clear; if walk.state.walking, !walk.connected { WarningPill(text: "iPhone disconnected") } else { TroublePills(s: walk.state) } }.animation(.easeOut(duration: 0.5), value: walk.state.trouble)
+            }
             if let s = walk.signal, let r = s.rssi {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(r) dBm").font(.title.weight(.semibold)).monospacedDigit()
@@ -71,6 +74,7 @@ struct Controls: View {
             } else if !walk.tracking {
                 Label("Phone has lost its place", systemImage: "exclamationmark.triangle").font(.headline)
             }
+            if walk.state.offline == true { Label("Off Wi-Fi. If this is not a dead spot, join it again.", systemImage: "wifi.slash").fixedSize(horizontal: false, vertical: true) }
             Text(Duration.seconds(walk.state.seconds).formatted(.time(pattern: .minuteSecond))).font(.title2.weight(.semibold)).monospacedDigit()
             Text("\(walk.state.samples) readings, \(walk.state.stops) scans").monospacedDigit()
             BandCounts(s: walk.state)

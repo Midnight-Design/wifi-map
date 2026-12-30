@@ -124,6 +124,9 @@ final class FusionTests: XCTestCase {
         XCTAssertEqual(track { s in (2, s < 4.5 || s > 17) }.rest(from: 5, to: 16), .at([2, 0, 0]))
         XCTAssertEqual(track { s in (s < 10 ? 2 : 5, s < 4.5 || s > 17) }.rest(from: 5, to: 16), .moved)
         XCTAssertEqual(track { s in (s < 9 ? 2 : 5, true) }.rest(from: 5, to: 16), .moved)
+        // Up to 1.4 m between two spots, but never more than 0.7 m from where it began.
+        XCTAssertEqual(track { s in (s < 6 ? 2 : s < 12 ? 2.7 : 1.3, true) }.rest(from: 5, to: 16), .at([2.7, 0, 0]))
+        XCTAssertEqual(track { s in (s < 6 ? 2 : s < 11 ? 2.9 : 1.1, true) }.rest(from: 5, to: 16), .moved)
         // The last batch has not arrived yet.
         XCTAssertEqual(track { s in s < 15.6 ? (2, true) : nil }.rest(from: 5, to: 16), .at([2, 0, 0]))
         XCTAssertEqual(track { s in (2, s < 4.5) }.rest(from: 5, to: 16), .unknown)

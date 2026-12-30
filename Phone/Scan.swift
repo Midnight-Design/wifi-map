@@ -31,6 +31,8 @@ struct ClearBand: View {
     }
 }
 
+struct OffWiFi: View { var body: some View { Label("Off Wi-Fi. If this is not a dead spot, join it again.", systemImage: "wifi.slash").font(.callout).multilineTextAlignment(.center) } }
+
 struct MacWaiting: View {
     @ObservedObject var t: Tracker
     var body: some View { if t.mac { Label("Mac connected. It takes over after this one, and gets a copy.", systemImage: "laptopcomputer").font(.callout).foregroundStyle(.secondary) } }
@@ -42,6 +44,20 @@ struct HoldStill: View {
     var body: some View {
         Text("Hold still").font(.title.bold())
         Text(s.holdStill ?? "").multilineTextAlignment(.center)
+    }
+}
+
+/// How far the user is from where the scan began, and how far they may go.
+struct Strayed: View {
+    @ObservedObject var t: Tracker
+    private func length(_ m: Float) -> String { Locale.current.measurementSystem == .us ? "\(Int((m * 39.37).rounded())) in" : "\(Int((m * 100).rounded())) cm" }
+    var body: some View {
+        // Once it is saving, moving no longer matters.
+        if let d = t.strayed, t.state.holdStill?.hasPrefix("Saving") != true {
+            let far = d > PoseTrack.reach
+            Label(far ? "\(length(d)) from start. Step back." : "\(length(d)) from start. Limit \(length(PoseTrack.reach)).", systemImage: far ? "arrow.uturn.backward" : "scope")
+                .font(.headline).monospacedDigit().foregroundStyle(far ? .orange : .primary)
+        }
     }
 }
 
@@ -59,7 +75,7 @@ struct Scan: View {
             // leaves nothing to walk by, so our own camera view covers it.
             LiveView(t: t, active: t.phase != .scanning && t.phase != .finishing).ignoresSafeArea()
             VStack(spacing: 10) { panel }
-                .padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state, shown: t.together && t.phase == .between).padding(.horizontal, 16) }.padding()
+                .padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state, shown: t.together && t.phase == .between).padding(.horizontal, 16) }.warnings(t).padding()
         }
         .overlay(alignment: .topLeading) {
             HStack {
@@ -91,20 +107,23 @@ struct Scan: View {
             Text(t.phase == .scanning ? "\(t.replacing.map { "Rescanning \(t.roomNames[$0])" } ?? "Room \(t.rooms.count + 1)"), \(clock(t.roomSeconds))" : "\(t.rooms.count) room\(t.rooms.count == 1 ? "" : "s") done").font(.headline)
             Spacer(); Text("Total \(clock(t.scanSeconds))").foregroundStyle(.secondary)
         }.monospacedDigit()
-        if t.together { SignalLine(s: t.state); BandCounts(s: t.state); if t.solo { ClearBand() } }
+        if t.together { SignalLine(s: t.state); BandCounts(s: t.state); if t.state.offline == true { OffWiFi() } else if t.solo { ClearBand() } }
         if t.solo { MacWaiting(t: t) }
         if t.hot { Label("The phone is hot. Pause between rooms and let it cool.", systemImage: "thermometer.high") }
         if t.together && !t.linked { Label("Cable unplugged. Wi-Fi is not recording. If you finish now, the Mac saves the walk when you plug in again.", systemImage: "cable.connector") }
         if t.tooDark && t.busy == nil {
             HStack { Label("Too dark to track well", systemImage: "moon.fill"); if !t.light { Button("Light on") { t.setLight(true) }.buttonStyle(.bordered) } }
         }
-        if let p = t.saveProblem, t.busy == nil { Label(p, systemImage: "externaldrive.badge.exclamationmark").font(.headline).foregroundStyle(.orange) }
+        if let p = t.saveProblem, t.busy == nil {
+            // A failed room has its own pill, and comes first.
+            if case .failed = t.phase {} else { WarningPill(text: "House not saved.") }
+            Text(p).font(.callout).multilineTextAlignment(.center) }
         if let b = t.busy { HStack { ProgressView(); Text(b).font(.headline) } }
         else {
             switch t.phase {
             case .scanning: scanning
             case .finishing: finishing
-            case .between: if holding { HoldStill(s: t.state) } else { between }
+            case .between: if holding { HoldStill(s: t.state); Strayed(t: t) } else { between }
             case let .failed(why): failed(why)
             case .finding:
                 Text(t.rooms.isEmpty ? "Look around slowly to start again" : "Go back to a room you already scanned and look around slowly").font(.headline).multilineTextAlignment(.center)
@@ -149,7 +168,7 @@ struct Scan: View {
     }
 
     @ViewBuilder private var between: some View {
-        if let n = t.together ? t.state.note : t.message { Text(n).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+        if let n = t.together ? t.state.remark : t.message { Text(n).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }
         if t.together, let m = t.message { Text(m).font(.callout).multilineTextAlignment(.center) }
         if !t.placed { Label(t.hint.isEmpty ? "Losing track. Slow down." : "\(t.hint). Losing track.", systemImage: "exclamationmark.triangle.fill").font(.headline).foregroundStyle(.orange).multilineTextAlignment(.center) }
         else { Text("Walking to the next room: go slowly, keep the camera facing forward, and pause in the doorway.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }
@@ -177,7 +196,7 @@ struct Scan: View {
     }
 
     @ViewBuilder private func failed(_ why: String) -> some View {
-        Text("This room did not finish").font(.title3.bold())
+        WarningPill(text: "This room did not finish.")
         Text(why + (t.rooms.isEmpty ? "" : " Your \(t.rooms.count) finished room\(t.rooms.count == 1 ? " is" : "s are") safe.")).multilineTextAlignment(.center)
         Big("Redo this room") { t.redoRoom() }
         if t.overlapping != nil { Button("It is in the right place, keep it") { t.keepOverlap() }.buttonStyle(.bordered) }
