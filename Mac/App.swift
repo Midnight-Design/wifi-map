@@ -5,17 +5,16 @@ import WebKit
 @main
 struct WiFiMapApp: App {
     @StateObject private var walk = Walk(link: USBLink(), radio: Radio())
-    @AppStorage("look") private var look = "dark"
     @AppStorage("guideSeen") private var guideSeen = false
     var body: some Scene {
         Window("WiFi Map", id: "main") {
             HStack(spacing: 0) {
-                Controls(walk: walk).frame(width: 236).background(look == "paper" ? Color(red: 0.93, green: 0.925, blue: 0.905) : Color(red: 0.047, green: 0.06, blue: 0.078)).overlay(alignment: .top) { ScanBar(s: walk.state) }
-                MapView(walk: walk) { look = $0 }
+                Controls(walk: walk).frame(width: 236).background(Color(red: 0.047, green: 0.06, blue: 0.078)).overlay(alignment: .top) { ScanBar(s: walk.state) }
+                MapView(walk: walk)
             }
             .frame(minWidth: 1080, minHeight: 680)
-            .background((look == "paper" ? Color(red: 0.961, green: 0.957, blue: 0.941) : Color(red: 0.063, green: 0.078, blue: 0.098)).ignoresSafeArea())
-            .preferredColorScheme(look == "paper" ? .light : .dark)
+            .background(Color(red: 0.063, green: 0.078, blue: 0.098).ignoresSafeArea())
+            .preferredColorScheme(.dark)
             .sheet(isPresented: Binding(get: { !guideSeen }, set: { guideSeen = !$0 })) { Guide { guideSeen = true }.frame(width: 520, height: 620) }
         }
         .windowStyle(.hiddenTitleBar)
@@ -94,8 +93,7 @@ struct Controls: View {
 
 struct MapView: NSViewRepresentable {
     let walk: Walk
-    let onLook: (String) -> Void
-    func makeCoordinator() -> MapFiles { MapFiles(index: { [walk] in walk.index() }, onLook: onLook, onNames: { [walk] in walk.rename($0) }) }
+    func makeCoordinator() -> MapFiles { MapFiles(index: { [walk] in walk.index() }, onNames: { [walk] in walk.rename($0) }) }
     func makeNSView(context: Context) -> WKWebView { MapPage.view(walk, context.coordinator) }
     func updateNSView(_ v: WKWebView, context: Context) {}
 }

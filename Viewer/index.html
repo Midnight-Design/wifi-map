@@ -15,21 +15,19 @@
   <select id="metric" aria-label="What to show"></select>
   <div id="band" class="seg" role="group" aria-label="Band"></div>
   <select id="level" aria-label="Floor"></select>
-  <button id="cut" aria-pressed="false">Cutaway</button>
-  <button id="chan" aria-pressed="false">Channels</button>
-  <button id="nets" aria-pressed="false">Networks</button>
-  <button id="roam" aria-pressed="false">Roaming</button>
-  <details id="show"><summary>Show</summary><div>
-    <button id="names" aria-pressed="true">Room names</button>
+  <select id="mode" aria-label="View mode"></select>
+  <details id="options"><summary>View options</summary><div>
+    <h3>Show on the map</h3>
+    <button id="names" aria-pressed="true">Labels</button>
     <button id="spots" aria-pressed="true">Scan spots</button>
     <button id="moves" aria-pressed="true">Roaming points</button>
     <button id="path" aria-pressed="false">Walking path</button>
     <button id="stuff" aria-pressed="false">Furniture</button>
+    <h3>Camera and floors</h3>
     <button id="centre" aria-pressed="true">Turn around the center</button>
     <button id="deep" aria-pressed="false">Perspective</button>
     <label class="slide">Space between floors<input id="spread" type="range" min="0" max="6" step="0.05" value="2.4"></label>
   </div></details>
-  <div id="look" class="seg" role="group" aria-label="Look"></div>
   <span id="demo" hidden>Example data, not your house</span>
 </nav>
 <div id="cutrow" hidden><label class="slide">Cut position<input id="cutpos" type="range" min="0" max="1" step="0.005" value="0.5"></label><button id="axis" hidden>Turn cut</button></div>
