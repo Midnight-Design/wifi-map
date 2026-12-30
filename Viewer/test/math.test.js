@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { storeys, levelOf, wallsBetween, estimate, grid, bounds, thin, CELL } from '../field.js';
 import { span, splitOwn, interference, rank, advise, isRadar, tag, sources, without } from '../channels.js';
-import { mix, hex, LOOKS } from '../palettes.js';
+import { mix, hex, LOOK } from '../palettes.js';
 import { demoHouse, demoData, truth } from '../demo.js';
 
 const L = storeys(demoHouse);
@@ -148,12 +148,19 @@ test('closer readings show finer detail: a one-metre dead spot is visible only w
 });
 
 test('each band has its own colour, pairs have theirs, and all three do too', () => {
-  for (const p of Object.values(LOOKS).flatMap(l => Object.values(l.palettes))) {
+  for (const p of Object.values(LOOK.palettes).filter(p => !p.ramp)) {
     const at = (...v) => hex(mix(p, v, -85, -40));
     assert.deepEqual([at(-40, -85, null), at(-90, -30, NaN), at(-85, -85, -40)], p.one);
     assert.deepEqual([at(-40, -40, -85), at(-40, -85, -40), at(-85, -40, -40)], p.two);
     assert.deepEqual([at(-85, -85, -85), at(-40, -40, -40)], [p.none, p.all]);
   }
+});
+
+test('thermal shows the strongest band on one scale, whichever band it is', () => {
+  const p = LOOK.palettes.thermal, at = (...v) => hex(mix(p, v, -85, -40));
+  assert.equal(p.ramp.length, 9);   // paint.js has room for nine
+  assert.deepEqual([at(-90, null, NaN), at(-40, -85, null), at(null, -60, -40)], [p.ramp[0], p.ramp[8], p.ramp[8]]);
+  assert.equal(at(-85, -62.5, -80), p.ramp[4]); assert.equal(at(-62.5, null, null), p.ramp[4]);
 });
 
 test('a bedroom taken for a living room is renamed, and typed names win', () => {

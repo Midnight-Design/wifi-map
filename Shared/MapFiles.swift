@@ -2,11 +2,11 @@ import WebKit
 
 /// Serves the viewer from the app bundle and the saved data beside it.
 final class MapFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
-    let index: @MainActor () -> Data, onLook: (String) -> Void, onNames: @MainActor (String) -> Void
-    init(index: @escaping @MainActor () -> Data, onLook: @escaping (String) -> Void, onNames: @escaping @MainActor (String) -> Void) { self.index = index; self.onLook = onLook; self.onNames = onNames }
+    let index: @MainActor () -> Data, onNames: @MainActor (String) -> Void
+    init(index: @escaping @MainActor () -> Data, onNames: @escaping @MainActor (String) -> Void) { self.index = index; self.onNames = onNames }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let s = m.body as? String else { return }
-        if m.name == "look" { onLook(s) } else { onNames(s) }
+        onNames(s)
     }
     func webView(_ w: WKWebView, start t: WKURLSchemeTask) {
         let url = t.request.url!, path = url.path
@@ -23,7 +23,7 @@ final class MapFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
 @MainActor enum MapPage {
     static func view(_ walk: Walk, _ files: MapFiles, open: UUID? = nil) -> WKWebView {
         let c = WKWebViewConfiguration(); c.setURLSchemeHandler(files, forURLScheme: "wifimap")
-        for n in ["look", "names"] { c.userContentController.add(files, name: n) }
+        c.userContentController.add(files, name: "names")
         let v = WKWebView(frame: .zero, configuration: c)
         v.load(URLRequest(url: URL(string: "wifimap://app/index.html\(open.map { "?walk=\($0.uuidString)" } ?? "")")!))
         walk.onSaved = { [weak v] id in v?.evaluateJavaScript("window.reloadMap?.(\(id.map { "'\($0.uuidString)'" } ?? "undefined")); 0") }

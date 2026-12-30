@@ -4,14 +4,12 @@ import { soften, CELL } from './field.js';
 import { rgb, CURVE } from './palettes.js';
 
 const S = 8;   // image pixels per map cell
-/** A hue as a direction, worked out here because the chip's own cosine is rough. */
-const toward = h => `vec2(${Math.cos(h * Math.PI / 180)}, ${Math.sin(h * Math.PI / 180)})`;
 
 const FRAGMENT = `
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D cells, outline;   // a cell is: value, confidence, 1 where the value is known, 1 where the map covers it
 uniform ivec2 size;                 // of the grid, in cells
-uniform bool trimmed, mixed, ink;
+uniform bool trimmed, mixed, heat;
 uniform bvec3 heard;
 uniform float scale, start, line;
 uniform vec3 gap[2], ramp[9], none, full, one[3], two[3];
@@ -41,22 +39,9 @@ bool turns(ivec2 p) {
 }
 
 // The two functions below are palettes.js again, for the graphics chip. Change them together.
-vec3 oklch(float L, float C, vec2 hue) {
-  vec3 c;
-  for (int n = 0; n < 200; n++, C *= .95) {
-    vec2 ab = C * hue; vec3 q = vec3(L + .3963377774 * ab.x + .2158037573 * ab.y, L - .1055613458 * ab.x - .0638541728 * ab.y, L - .0894841775 * ab.x - 1.291485548 * ab.y); q = q * q * q;
-    c = vec3(4.0767416621 * q.x - 3.3077115913 * q.y + .2309699292 * q.z, -1.2684380046 * q.x + 2.6097574011 * q.y - .3413193965 * q.z, -.0041960863 * q.x - .7034186147 * q.y + 1.707614701 * q.z);
-    if (C < .001 || all(greaterThan(c, vec3(-.001))) && all(lessThan(c, vec3(1.001)))) break;
-  }
-  c = clamp(c, 0., 1.);
-  return 255. * mix(1.055 * pow(max(c, 1e-6), vec3(1. / 2.4)) - .055, 12.92 * c, vec3(lessThanEqual(c, vec3(.0031308))));
-}
+vec3 along(float t) { float f = clamp(t, 0., 1.) * float(stops - 1); int i = min(stops - 2, int(f)); return mix(ramp[i], ramp[i + 1], f - float(i)); }
 vec3 blend(vec3 t) {
-  float hi = max(t.x, max(t.y, t.z)), lo = min(t.x, min(t.y, t.z)); if (ink && hi <= 0.) return none;
-  if (ink) {
-    vec3 k = t / hi; k = k * k * k; vec2 way = k.x * ${toward(70)} + k.y * ${toward(200)} + k.z * ${toward(292)};
-    return oklch(.94 - .32 * hi - (lo > 0. ? .36 * pow(lo, 1.2) : 0.), .155 * pow(hi, .85) * (1. - (lo > 0. ? pow(lo / hi, 1.6) : 0.)), dot(way, way) > 0. ? normalize(way) : vec2(1, 0));
-  }
+  if (heat) return along(max(t.x, max(t.y, t.z)));
   t = vec3(t.x > 0. ? pow(t.x, ${CURVE}) : 0., t.y > 0. ? pow(t.y, ${CURVE}) : 0., t.z > 0. ? pow(t.z, ${CURVE}) : 0.);
   int i = t.x >= t.y && t.x >= t.z ? 0 : t.y >= t.z ? 1 : 2, k = t.z <= t.x && t.z <= t.y && i != 2 ? 2 : t.y <= t.x && i != 1 ? 1 : 0;
   float top = t[i], low = t[k], mid = t.x + t.y + t.z - top - low;
@@ -74,7 +59,7 @@ void main() {
     c = blend(t) * q + hatch * (1. - q);
   } else {
     vec3 s = smoothed(p, 0);
-    if (s.z > 0.) { float f = clamp(s.x * scale + start, 0., 1.) * float(stops - 1); int i = min(stops - 2, int(f)); c = mix(ramp[i], ramp[i + 1], f - float(i)) * s.y + hatch * (1. - s.y); }
+    if (s.z > 0.) c = along(s.x * scale + start) * s.y + hatch * (1. - s.y);
     if (turns(p) || turns(p - ivec2(1, 0)) || turns(p - ivec2(0, 1))) c = vec3(line);
   }
   // The texture stores screen colours and encodes them itself, so hand it light.
@@ -84,7 +69,7 @@ void main() {
 
 const three = () => [0, 0, 0].map(() => new THREE.Vector3());
 const u = Object.fromEntries(Object.entries({
-  cells: null, outline: null, size: new THREE.Vector2(), trimmed: false, mixed: false, ink: false, heard: new THREE.Vector3(), scale: 0, start: 0, line: 0,
+  cells: null, outline: null, size: new THREE.Vector2(), trimmed: false, mixed: false, heat: false, heard: new THREE.Vector3(), scale: 0, start: 0, line: 0,
   gap: three().slice(1), ramp: [...three(), ...three(), ...three()], none: new THREE.Vector3(), full: new THREE.Vector3(), one: three(), two: three(), stops: 0,
 }).map(([k, value]) => [k, { value }]));
 const page = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
@@ -141,10 +126,10 @@ export function paint(renderer, target, { grids, cover, heard, p, m, look, level
   target.setSize(nx * S, nz * S); const trim = outline(target, level, box);
   u.cells.value = packed(grids, zero, cover); u.outline.value = trim; u.trimmed.value = !!trim; u.size.value.set(nx, nz);
   u.mixed.value = !!p; u.scale.value = 1 / (m.hi - m.lo); u.start.value = (zero - m.lo) / (m.hi - m.lo); u.line.value = look.line; look.gap.forEach((c, i) => set(u.gap.value[i], c));
-  if (p) {
-    u.heard.value.set(...heard.map(Number)); u.ink.value = !!p.blend; set(u.none.value, rgb(p.none)); set(u.full.value, rgb(p.all));
-    p.one.forEach((c, i) => set(u.one.value[i], rgb(c))); p.two.forEach((c, i) => set(u.two.value[i], rgb(c)));
-  } else { u.stops.value = m.ramp.length; m.ramp.forEach((c, i) => set(u.ramp.value[i], rgb(c))); }
+  const ramp = p ? p.ramp : m.ramp; u.heat.value = !!p?.ramp;
+  if (ramp) { u.stops.value = ramp.length; ramp.forEach((c, i) => set(u.ramp.value[i], rgb(c))); }
+  else { set(u.none.value, rgb(p.none)); set(u.full.value, rgb(p.all)); p.one.forEach((c, i) => set(u.one.value[i], rgb(c))); p.two.forEach((c, i) => set(u.two.value[i], rgb(c))); }
+  if (p) u.heard.value.set(...heard.map(Number));
   renderer.setRenderTarget(target); renderer.render(page, camera); renderer.setRenderTarget(null);
   u.cells.value.dispose(); u.cells.value = u.outline.value = null; painted = true;
 }

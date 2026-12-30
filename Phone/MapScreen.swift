@@ -3,7 +3,6 @@ import WebKit
 
 /// One map page kept ready while the app is on its home screen, so opening the map only has to show it.
 @MainActor final class WarmMap: NSObject, ObservableObject, WKNavigationDelegate {
-    @Published var look = "dark"
     private let walk: Walk
     private var view: WKWebView?, files: MapFiles?
     /// The saved files the page shows, and those it has read but not drawn yet.
@@ -33,7 +32,7 @@ import WebKit
         stamp = nil; reading = nil; wanted = nil; asked = nil; busy = false; again = false; turn += 1
     }
     private func build() {
-        let f = MapFiles(index: { [weak self, walk] in self?.reading = walk.stamp(); return walk.index() }, onLook: { [weak self] in self?.look = $0 }, onNames: { [walk] in walk.rename($0) })
+        let f = MapFiles(index: { [weak self, walk] in self?.reading = walk.stamp(); return walk.index() }, onNames: { [walk] in walk.rename($0) })
         let v = MapPage.view(walk, f, open: wanted); wanted = nil; busy = true; v.frame = UIScreen.main.bounds; v.navigationDelegate = self
         v.isOpaque = false; v.backgroundColor = .clear; v.scrollView.isScrollEnabled = false; v.scrollView.contentInsetAdjustmentBehavior = .never
         walk.onSaved = { [weak self] id in self?.wanted = id ?? self?.wanted; self?.warm() }
@@ -75,8 +74,8 @@ struct MapScreen: View {
             HStack { Spacer(); Button("Done") { dismiss() }.font(.headline).padding(.horizontal, 16).padding(.vertical, 8) }
             Page(map: map, id: id).ignoresSafeArea(edges: .bottom)
         }
-        .background((map.look == "paper" ? Color(red: 0.961, green: 0.957, blue: 0.941) : Color(red: 0.063, green: 0.078, blue: 0.098)).ignoresSafeArea())
-        .preferredColorScheme(map.look == "paper" ? .light : .dark)
+        .background(Color(red: 0.063, green: 0.078, blue: 0.098).ignoresSafeArea())
+        .preferredColorScheme(.dark)
         .onDisappear { map.hide() }
     }
     struct Page: UIViewRepresentable {
