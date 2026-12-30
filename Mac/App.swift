@@ -10,7 +10,7 @@ struct WiFiMapApp: App {
     var body: some Scene {
         Window("WiFi Map", id: "main") {
             HStack(spacing: 0) {
-                Controls(walk: walk).frame(width: 236).background(look == "paper" ? Color(red: 0.93, green: 0.925, blue: 0.905) : Color(red: 0.047, green: 0.06, blue: 0.078))
+                Controls(walk: walk).frame(width: 236).background(look == "paper" ? Color(red: 0.93, green: 0.925, blue: 0.905) : Color(red: 0.047, green: 0.06, blue: 0.078)).overlay(alignment: .top) { ScanBar(s: walk.state) }
                 MapView(walk: walk) { look = $0 }
             }
             .frame(minWidth: 1080, minHeight: 680)
@@ -67,7 +67,7 @@ struct Controls: View {
     private var active: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let h = walk.state.holdStill {
-                HStack { ProgressView().controlSize(.small); Text("Hold still, about \(walk.state.holdLeft) s. \(h)").font(.headline) }
+                VStack(alignment: .leading, spacing: 2) { Text("Hold still").font(.headline); Text(h).foregroundStyle(.secondary) }
             } else if !walk.tracking {
                 Label("Phone has lost its place", systemImage: "exclamationmark.triangle").font(.headline)
             }

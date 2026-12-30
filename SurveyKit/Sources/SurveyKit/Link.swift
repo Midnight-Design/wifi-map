@@ -48,6 +48,9 @@ public struct WalkState: Codable, Equatable, Sendable {
     public var paused = false
     /// Rough seconds left to hold still.
     public var holdLeft = 0
+    /// Where the scan is. Optional, like everything added later, because an older app does not send it.
+    public var step: ScanStep?
+    public var scanned: ScanResult?
     /// Recording time, not counting pauses.
     public var seconds = 0
     public var rssi: Int?

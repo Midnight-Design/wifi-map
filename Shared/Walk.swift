@@ -65,7 +65,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var oldPath: [[Float]] = []
     /// Changes when a room is thrown away, so a scan that was running for it is ignored.
     private var take = 0
-    private var holdEnds = 0.0
+    private var holdEnds = 0.0, stepBegan = 0.0
     /// Phone position for the dot on the map; nil when unknown.
     var onPosition: (([Float]?) -> Void)?
     private var pings: [Int: Double] = [:], pingID = 0
@@ -261,7 +261,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func discard(since phone: Double) {
         guard survey != nil, let cut = joiner.discard(since: phone) else { return }
-        take += 1; state.holdStill = nil; pinger?.pause(state.paused)
+        take += 1; state.holdStill = nil; state.scanned = nil; pinger?.pause(state.paused)
         let had = (survey!.live.count, survey!.stops.count)
         survey!.discard(since: cut); survey!.path = oldPath + joiner.track.path(step: 0.25)
         state.note = "Threw away \(had.0 - survey!.live.count) readings and \(had.1 - survey!.stops.count) scans from that room."
@@ -300,23 +300,26 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         let begin = uptime, mine = take
         holdEnds = uptime + radio.scanLasts + (speed == .off ? 0 : 3); state.holdLeft = Int(holdEnds - uptime)
         settle()
+        let plan = ScanStep.plan([speed.lasts, radio.scanLasts, 0.8])
+        func enter(_ i: Int) { state.step = plan[i]; stepBegan = uptime }
         var down: Double?
         let through = radio.accessPoint
         // Cancelling, or redoing the room, while this waits hands the state to someone else.
         var stale: Bool { mine != take || survey == nil }
-        if speed != .off { state.holdStill = solo ? "Speed test" : "Step 1 of 2: speed test"; push(); down = await SpeedTest.run(speed, server: server) }
+        if speed != .off { enter(0); state.holdStill = solo ? "Speed test" : "Step 1 of 2: speed test"; push(); down = await SpeedTest.run(speed, server: server) }
         guard !stale else { return }
-        if !solo { state.holdStill = "\(speed == .off ? "" : "Step 2 of 2: ")listening on 2.4, 5 and 6 GHz"; push() }
+        if !solo { enter(1); state.holdStill = "\(speed == .off ? "" : "Step 2 of 2: ")listening on 2.4, 5 and 6 GHz"; push() }
         pinger?.pause(true)
         let nets = await radio.scan()
         let end = uptime; lastScan = end
         guard !stale else { return }
         pinger?.pause(state.paused)
-        // Still busy until the scan has a place, so the walk cannot end without it.
-        state.holdStill = "Saving this spot"; holdEnds = uptime + 1; push()
-        defer { if !stale { state.holdStill = nil; push(); sendSpots() } }
+        var saved = false
+        defer { if !stale { state.scanned = ScanResult(id: plan[0].id, saved: saved); state.holdStill = nil; state.scanReadyIn = cooling; push(); sendSpots() } }
         if solo, down == nil { state.note = "The speed test did not work here. Check that Wi-Fi is on, then try again."; return }
         guard let nets else { state.note = "macOS did not return a fresh scan. Try again in a few seconds."; return }
+        // Still busy until the scan has a place, so the walk cannot end without it.
+        enter(2); state.holdStill = "Saving this spot"; holdEnds = uptime + 1; push()
         // Positions arrive a moment late, and tracking may need time to return. The scan is worth waiting for.
         var rest = PoseTrack.Rest.unknown
         for n in 0..<20 {
@@ -330,7 +333,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard case let .at(spot) = rest else { state.note = "The phone could not find its place around this scan. Try again."; return }
         survey?.stops.append(Stop(p: spot.array, nets: nets, down: down, bssid: through, t: begin))
         state.note = solo ? "Saved: \(Int(down ?? 0)) Mbps." : speed != .off && down == nil ? "Scan saved, but the speed test did not work. \(summary(nets, nil))" : "Scan saved. \(summary(nets, down))"
-        save()
+        saved = save()
     }
 
     /// The strongest reading of the user's own network on each band.
@@ -350,13 +353,14 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         } catch { state.note = "Could not save: \(error.localizedDescription) Nothing is lost yet. Free up space, then end the walk again."; return false }
     }
 
+    private var cooling: Int { max(0, Int((radio.cooldown - (uptime - lastScan)).rounded(.up))) }
     private func tick() {
         ticks += 1
         if connected { pingID += 1; pings[pingID] = uptime; pings = pings.filter { $0.key > pingID - 10 }; link.send(.ping(id: pingID)) }
         if survey != nil, !state.paused { state.seconds += 1 }
         guard state.holdStill == nil else { settle(); state.holdLeft = max(1, Int(holdEnds - uptime)); push(); return }
         if survey == nil || state.paused { show(radio.read(pinger?.take() ?? ([], 0))) }
-        state.scanReadyIn = max(0, Int((radio.cooldown - (uptime - lastScan)).rounded(.up)))
+        state.scanReadyIn = cooling
         if survey != nil {
             settle()
             if ticks % 6 == 0 { save() }
@@ -365,6 +369,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private func push() {
+        if state.holdStill == nil { state.step = nil } else { state.step?.spent = uptime - stepBegan }
         state.samples = survey?.live.count ?? state.samples; state.stops = survey?.stops.count ?? state.stops
         if let l = survey?.live { state.counts = l.reduce(into: [:]) { if $1.rssi != nil { $0[$1.band, default: 0] += 1 } } }
         state.wanted = target; state.session = survey == nil ? nil : session

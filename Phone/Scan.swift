@@ -36,11 +36,12 @@ struct MacWaiting: View {
     var body: some View { if t.mac { Label("Mac connected. It takes over after this one, and gets a copy.", systemImage: "laptopcomputer").font(.callout).foregroundStyle(.secondary) } }
 }
 
+/// The words that go with the bar above them.
 struct HoldStill: View {
     let s: WalkState
     var body: some View {
-        Text("Hold still, about \(max(1, s.holdLeft)) s").font(.title.bold()).monospacedDigit()
-        HStack { ProgressView(); Text(s.holdStill ?? "") }
+        Text("Hold still").font(.title.bold())
+        Text(s.holdStill ?? "").multilineTextAlignment(.center)
     }
 }
 
@@ -58,7 +59,7 @@ struct Scan: View {
             // leaves nothing to walk by, so our own camera view covers it.
             LiveView(t: t, active: t.phase != .scanning && t.phase != .finishing).ignoresSafeArea()
             VStack(spacing: 10) { panel }
-                .padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).padding()
+                .padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state, shown: t.together && t.phase == .between).padding(.horizontal, 16) }.padding()
         }
         .overlay(alignment: .topLeading) {
             HStack {

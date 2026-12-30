@@ -7,6 +7,8 @@ enum SpeedSource: String, CaseIterable, Identifiable {
     case off, internet
     #endif
     var id: String { rawValue }
+    /// Seconds a test usually takes.
+    var lasts: Double { self == .off ? 0 : self == .internet ? 3 : 4.3 }
     var label: String { 
         switch self {
         case .off: "Off"
