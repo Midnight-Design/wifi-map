@@ -25,8 +25,8 @@ const METRICS = {
 /** Our channel on a band, from anywhere it was heard. */
 const usual = (s, b) => best(s.stops.flatMap(t => splitOwn(t.nets, s.ownNames).own.filter(n => n.band === b)));
 
-const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, moves: true, centre: true, look: 'dark', palette: {} };
-try { if (LOOKS[localStorage.look]) state.look = localStorage.look; state.palette = JSON.parse(localStorage.palette ?? '{}'); state.centre = localStorage.centre !== 'false'; } catch {}
+const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, moves: true, centre: true, deep: false, look: 'dark', palette: {} };
+try { if (LOOKS[localStorage.look]) state.look = localStorage.look; state.palette = JSON.parse(localStorage.palette ?? '{}'); state.centre = localStorage.centre !== 'false'; state.deep = localStorage.deep === 'true'; } catch {}
 const look = () => LOOKS[state.look];
 const pal = () => look().palettes[state.palette[state.look]] ?? Object.values(look().palettes)[0];
 /** Sources switched off by the user, kept between walks and launches. */
@@ -37,9 +37,14 @@ let data, whole, survey, levels, box, fields = [], groups = [], maps = [], pins 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.localClippingEnabled = true;
 const scene = new THREE.Scene(); scene.background = new THREE.Color('#101419');
-const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 300);
+/** The flat camera zooms instead of moving, so it waits well outside any house. */
+const deep = new THREE.PerspectiveCamera(38, 1, 0.1, 3000), flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000), AWAY = 500;
+const TAN = Math.tan(deep.fov * Math.PI / 360);
+let camera = state.deep ? deep : flat;
 const orbit = new OrbitControls(camera, $('view'));
 orbit.enableDamping = true; orbit.maxPolarAngle = Math.PI * 0.49;
+// The same zoom limits in both views, so a switch never lands where the other camera cannot see the house.
+orbit.minDistance = 3; orbit.maxDistance = 2500; orbit.minZoom = 1 / (2500 * TAN); orbit.maxZoom = 1 / (3 * TAN);
 scene.add(new THREE.HemisphereLight('#ffffff', '#3a4048', 2.4));
 const sun = new THREE.DirectionalLight('#ffffff', 1.4); sun.position.set(6, 14, 4); scene.add(sun);
 const plane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 1e6);
@@ -54,9 +59,9 @@ const side = () => innerWidth > 600 && (state.chan || state.nets || state.roam);
 let dirty = true;
 const redraw = () => { dirty = true; };
 orbit.addEventListener('change', redraw); orbit.addEventListener('start', () => { touched = true; });
-function size() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h;
+function size() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); flat.right = w / h; flat.left = -flat.right;
   // Centre the house in the space the panels leave free.
-  camera.setViewOffset(w, h, side() ? 180 : 0, state.cut ? 90 : 8, w, h); if (!touched && levels) fit(); redraw(); }
+  for (const c of [deep, flat]) c.setViewOffset(w, h, side() ? 180 : 0, state.cut ? 90 : 8, w, h); if (!touched && levels) fit(); redraw(); }
 addEventListener('resize', size);
 // iOS takes the graphics memory away in the background. three.js rebuilds it, but only a new frame shows it.
 $('view').addEventListener('webglcontextrestored', redraw);
@@ -188,7 +193,9 @@ function build() {
   });
   const dots = levels.map(() => []);
   for (const p of survey?.path ?? []) dots[levelOf(levels, p[1])].push(...p);
-  dots.forEach((v, n) => { const o = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(v, 3)), mat(THREE.PointsMaterial, { color: k.mark, size: .045, transparent: true, opacity: .7 })); o.name = 'path'; groups[n].add(o); });
+  dots.forEach((v, n) => { const o = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(v, 3)), mat(THREE.PointsMaterial, { color: k.mark, size: .045, transparent: true, opacity: .7 })); o.name = 'path';
+    // three.js only scales points with distance in perspective. In the flat view the size is in screen pixels.
+    o.onBeforeRender = () => { o.material.size = .045 * (camera === flat ? innerHeight / 2 * flat.zoom * TAN : 1); }; groups[n].add(o); });
 }
 
 /** The blue dot: where the phone is now. It lives outside the floors so a rebuild does not blink it. */
@@ -226,16 +233,17 @@ function rename(e, r) {
 }
 /** Whether a floor above hides this point. */
 function covered(p, level) {
-  const eye = camera.position; if (eye.y <= p.y) return false;
+  // Without perspective every point is seen from the same direction.
+  const to = v3c.copy(camera.position).sub(camera === flat ? orbit.target : p); if (to.y <= 0) return false;
   for (let k = level + 1; k < levels.length; k++) {
     if (!groups[k].visible) continue;
-    const y = levels[k].y + groups[k].position.y, t = (y - p.y) / (eye.y - p.y); if (t <= 0 || t >= 1) continue;
-    const x = p.x + (eye.x - p.x) * t, z = p.z + (eye.z - p.z) * t;
+    const y = levels[k].y + groups[k].position.y, t = (y - p.y) / to.y; if (t <= 0 || t >= 1) continue;
+    const x = p.x + to.x * t, z = p.z + to.z * t;
     if (plane.distanceToPoint(v3b.set(x, y, z)) >= 0 && levels[k].floors.some(f => inside(f, x, z))) return true;
   }
   return false;
 }
-const v3b = new THREE.Vector3();
+const v3b = new THREE.Vector3(), v3c = new THREE.Vector3();
 const v3 = new THREE.Vector3();
 function placeLabels() {
   const taken = [];
@@ -493,7 +501,7 @@ function apply() {
   if (focus != null) document.querySelectorAll('#networks input')[list]?.focus();
 }
 
-const TOGGLES = ['cut', 'path', 'spots', 'moves', 'names', 'stuff', 'centre', 'chan', 'nets', 'roam'], PANELS = ['chan', 'nets', 'roam'];
+const TOGGLES = ['cut', 'path', 'spots', 'moves', 'names', 'stuff', 'centre', 'deep', 'chan', 'nets', 'roam'], PANELS = ['chan', 'nets', 'roam'];
 const some = (k, b) => METRICS[k].from(survey, b).some(([p, v]) => p && Number.isFinite(v));
 /** Views and bands this walk has readings for. While there are none yet, all of them. */
 const views = () => { const l = Object.keys(METRICS).filter(k => METRICS[k].band ? BANDS.some(b => some(k, b)) : some(k)); return l.length ? l : Object.keys(METRICS); };
@@ -526,7 +534,7 @@ function land() {
 function refresh(key) { land(); buttons(); if (key === 'metric' || key === 'band') recolor(); else arrange(); if (['level', ...PANELS].includes(key)) { channels(); networks(); roaming(); } }
 $('metric').onchange = e => { state.metric = e.target.value; refresh('metric'); };
 $('level').onchange = e => { state.level = +e.target.value; refresh('level'); };
-for (const k of TOGGLES) $(k).onclick = () => { state[k] = !state[k]; if (state[k] && PANELS.includes(k)) for (const o of PANELS) if (o !== k) state[o] = false; if (k === 'centre') try { localStorage.centre = state.centre; } catch {} refresh(k); size(); };
+for (const k of TOGGLES) $(k).onclick = () => { state[k] = !state[k]; if (state[k] && PANELS.includes(k)) for (const o of PANELS) if (o !== k) state[o] = false; if (k === 'centre' || k === 'deep') try { localStorage[k] = state[k]; } catch {} if (k === 'deep') lens(); refresh(k); size(); };
 addEventListener('pointerdown', e => { if (!$('show').contains(e.target)) $('show').open = false; });
 addEventListener('keydown', e => { if (e.key === 'Escape') $('show').open = false; });
 $('axis').onclick = () => { state.axis ^= 1; arrange(); };
@@ -555,23 +563,33 @@ function centre() {
   orbit.enablePan = !state.centre; if (!state.centre) return;
   const by = extent().middle.sub(orbit.target); orbit.target.add(by); camera.position.add(by); orbit.update();
 }
+/** Places the camera on one side of the turning point, showing as much as perspective does from `d` metres. */
+function aim(dir, d) {
+  if (camera === flat) { flat.zoom = 1 / (d * TAN); flat.updateProjectionMatrix(); d = AWAY; }
+  camera.position.copy(orbit.target).addScaledVector(dir, d); orbit.update(); redraw();
+}
+/** Swaps between flat and perspective, from the same side and at the same size. */
+function lens() {
+  const dir = camera.position.clone().sub(orbit.target), d = camera === flat ? 1 / (flat.zoom * TAN) : dir.length();
+  orbit.object = camera = state.deep ? deep : flat; aim(dir.normalize(), d);
+}
 /** Moves the camera so the house fills the space the toolbar and panels leave free. */
 function fit() {
-  const { pts, middle: c } = extent(), dir = new THREE.Vector3(.75, .95, 1.1).normalize();
-  const wide = 1 - (side() ? 420 : 80) / innerWidth, high = 1 - (state.cut ? 340 : 130) / innerHeight, tan = Math.tan(camera.fov * Math.PI / 360);
+  const { pts, middle: c } = extent(), dir = new THREE.Vector3(1, 1, 1).normalize();   // isometric
+  const wide = 1 - (side() ? 420 : 80) / innerWidth, high = 1 - (state.cut ? 340 : 130) / innerHeight, aspect = innerWidth / innerHeight;
   const right = new THREE.Vector3().crossVectors(camera.up, dir).normalize(), up = new THREE.Vector3().crossVectors(dir, right);
   let d = 20;
   // Perspective shifts the middle of the picture as the camera moves, so settle in a few rounds.
   for (let round = 0; round < 6; round++) {
-    const at = pts.map(p => { const q = p.clone().sub(c), z = d - q.dot(dir); return [q.dot(right) / z, q.dot(up) / z]; });
+    const at = pts.map(p => { const q = p.clone().sub(c), z = camera === flat ? d : d - q.dot(dir); return [q.dot(right) / z, q.dot(up) / z]; });
     let [x0, x1, y0, y1] = [0, 1].flatMap(k => [Math.min(...at.map(a => a[k])), Math.max(...at.map(a => a[k]))]);
     // Turning around the true middle, so leave equal room on both sides instead of shifting it.
     if (state.centre) { x1 = Math.max(x1, -x0); x0 = -x1; y1 = Math.max(y1, -y0); y0 = -y1; }
     c.addScaledVector(right, (x0 + x1) / 2 * d).addScaledVector(up, (y0 + y1) / 2 * d);
-    d *= Math.max((x1 - x0) / 2 / (tan * camera.aspect * wide), (y1 - y0) / 2 / (tan * high));
+    d *= Math.max((x1 - x0) / 2 / (TAN * aspect * wide), (y1 - y0) / 2 / (TAN * high));
     if (!(d > 3)) d = 3;
   }
-  orbit.target.copy(c); camera.position.copy(c).addScaledVector(dir, d); orbit.update(); redraw();
+  orbit.target.copy(c); aim(dir, d);
 }
 
 /** One walk, or all of them joined when they were walked band by band. */
