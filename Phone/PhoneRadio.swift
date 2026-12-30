@@ -16,6 +16,11 @@ final class PhoneRadio: Ears {
     private(set) var last: (t: Double, rssi: Int)?
     private var fresh: LiveSample?, busyUntil = 0.0
     private var now: Double { ProcessInfo.processInfo.systemUptime }
+    var live: Bool { last.map { now - $0.t < 5 } ?? false }
+    /// The switch on the first screen.
+    static var enabled: Bool { UserDefaults.standard.object(forKey: "signalOn") as? Bool ?? true }
+    /// When the shortcut was last told to stop.
+    private var told: Double?
 
     /// Models before the iPhone 15 Pro, and the 16e, have no 6 GHz radio.
     static let hasSix: Bool = {
@@ -27,13 +32,14 @@ final class PhoneRadio: Ears {
 
     func hear(rssi: Int, channel: Int?, bssid: String?) {
         guard (-120 ... -1).contains(rssi) else { return }
-        last = (now, rssi)
+        last = (now, rssi); told = nil
         unclear = Self.hasSix && wanted == nil && channel.map(Channel.unclear) == true
         guard let c = channel, !unclear, let b = Channel.band(c, six: Self.hasSix && wanted == "6") else { return }
         fresh = LiveSample(t: now, rssi: rssi, noise: 0, tx: 0, ch: c, band: b, bssid: bssid, rtt: nil, sent: 0, lost: 0)
     }
 
     func read(_ p: (times: [Double], lost: Int)) -> LiveSample? {
+        if !Self.enabled { fresh = nil }
         guard fresh != nil || !p.times.isEmpty || p.lost > 0 else { return nil }
         var s = fresh ?? LiveSample(t: now, rssi: nil, noise: 0, tx: 0, ch: 0, band: "", bssid: nil, rtt: nil, sent: 0, lost: 0)
         fresh = nil; s.rtt = median(p.times); s.sent = p.times.count + p.lost; s.lost = p.lost
@@ -43,7 +49,15 @@ final class PhoneRadio: Ears {
 
     /// Lets the shortcut's loop end by itself some time after the walk does.
     func keepAlive(_ s: Double = 120) { busyUntil = max(busyUntil, now + s) }
-    var listening: Bool { if busyUntil == 0 { keepAlive() }; return now < busyUntil }
+    var listening: Bool { if busyUntil == 0 { keepAlive() }; return Self.enabled && now < busyUntil }
+    /// Runs the shortcut by name. Its first step comes straight back here.
+    static let start = URL(string: "shortcuts://run-shortcut?name=WiFi%20Map%20signal")!
+    /// Our shortcut ends itself when told to stop. One made by hand may not, and only an error ends that.
+    func ignoresStop() -> Bool {
+        last = nil   // it is ending, so the next walk must start it again
+        if let t = told, now - t < 60 { return now - t > 4 }
+        told = now; return false
+    }
 }
 
 struct RecordReading: AppIntent {
@@ -56,13 +70,16 @@ struct RecordReading: AppIntent {
     @Parameter(title: "BSSID") var bssid: String?
     static var parameterSummary: some ParameterSummary { Summary("Record \(\.$rssi) on channel \(\.$channel) from \(\.$bssid)") }
 
-    @MainActor func perform() async throws -> some IntentResult {
-        guard PhoneRadio.shared.listening else { throw Stopped.noWalk }
+    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        guard PhoneRadio.shared.listening else {
+            if PhoneRadio.shared.ignoresStop() { throw Stopped.noWalk }
+            return .result(value: "stop")
+        }
         // Off Wi-Fi there is nothing to read. An error here would end the shortcut's loop.
-        if rssi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .result() }
+        if rssi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .result(value: "go") }
         guard let r = Channel.number(rssi) else { throw Stopped.notANumber }
         PhoneRadio.shared.hear(rssi: r, channel: channel.flatMap(Channel.number), bssid: bssid.flatMap(Channel.address))
-        return .result()
+        return .result(value: "go")
     }
     enum Stopped: Error, CustomLocalizedStringResourceConvertible {
         case noWalk, notANumber

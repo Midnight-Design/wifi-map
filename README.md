@@ -68,9 +68,9 @@ point. The **Roaming** panel lists the signal before and after, and any lost pin
 
 ### Signal strength on the phone alone
 
-Open **Set up signal strength** in the app and tap **Add the shortcut**. Then put it in Control Center or on
-the Action button, and run it from there once a walk has started. The shortcut reads the signal and hands
-it to the app. iOS does not let an app add a shortcut or a control by itself, so those taps are yours.
+Open **Set up signal strength** in the app and tap **Add the shortcut**, then **Start it**. From then on
+the app starts it before each walk: Shortcuts shows for a moment, then the app comes back. The shortcut reads
+the signal and hands it to the app. iOS does not let an app add a shortcut by itself, so that tap is yours.
 `make phone` makes and signs the shortcut, which needs a Mac signed in to iCloud. Without that, the app shows
 how to make it by hand. This is new, and how often it can read varies.
 
