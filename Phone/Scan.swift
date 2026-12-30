@@ -47,20 +47,6 @@ struct HoldStill: View {
     }
 }
 
-/// How far the user is from where the scan began, and how far they may go.
-struct Strayed: View {
-    @ObservedObject var t: Tracker
-    private func length(_ m: Float) -> String { Locale.current.measurementSystem == .us ? "\(Int((m * 39.37).rounded())) in" : "\(Int((m * 100).rounded())) cm" }
-    var body: some View {
-        // Once it is saving, moving no longer matters.
-        if let d = t.strayed, t.state.holdStill?.hasPrefix("Saving") != true {
-            let far = d > PoseTrack.reach
-            Label(far ? "\(length(d)) from start. Step back." : "\(length(d)) from start. Limit \(length(PoseTrack.reach)).", systemImage: far ? "arrow.uturn.backward" : "scope")
-                .font(.headline).monospacedDigit().foregroundStyle(far ? .orange : .primary)
-        }
-    }
-}
-
 struct Scan: View {
     @ObservedObject var t: Tracker
     @State private var naming = false
@@ -83,7 +69,7 @@ struct Scan: View {
                 Button { t.setLight(!t.light) } label: { Image(systemName: t.light ? "flashlight.on.fill" : "flashlight.off.fill") }.accessibilityLabel(t.light ? "Turn light off" : "Turn light on")
             }.buttonStyle(.bordered).tint(.white).padding(6).background(.ultraThinMaterial, in: Capsule()).padding()
         }
-        .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
+        .overlay(alignment: .topTrailing) { MiniMap(t: t).overlay { Target(t: t) }.frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
         .alert(title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
             Button(a == .cancel ? "Throw away everything" : "Throw away and rescan", role: .destructive) {
@@ -123,7 +109,7 @@ struct Scan: View {
             switch t.phase {
             case .scanning: scanning
             case .finishing: finishing
-            case .between: if holding { HoldStill(s: t.state); Strayed(t: t) } else { between }
+            case .between: if holding { HoldStill(s: t.state) } else { between }
             case let .failed(why): failed(why)
             case .finding:
                 Text(t.rooms.isEmpty ? "Look around slowly to start again" : "Go back to a room you already scanned and look around slowly").font(.headline).multilineTextAlignment(.center)

@@ -35,7 +35,7 @@ struct WalkScreen: View {
                 if t.state.walking { BandCounts(s: t.state) }
                 if t.state.offline == true { OffWiFi() } else if t.solo { ClearBand() }
                 if t.solo { MacWaiting(t: t) }
-                if t.state.holdStill != nil { HoldStill(s: t.state); Strayed(t: t) }
+                if t.state.holdStill != nil { HoldStill(s: t.state) }
                 else if !t.placed {
                     Text(t.hint.isEmpty ? "Finding your place" : t.hint).font(.headline).multilineTextAlignment(.center)
                     if t.canUseMarkers { Button("Use a printed marker instead") { t.useMarkers() }.buttonStyle(.bordered) }
@@ -51,7 +51,7 @@ struct WalkScreen: View {
                 } else if t.linked { Big("Start walk") { t.clearOrbs(); t.send(.startWalk) }.disabled(!t.placed) }
             }.padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state).padding(.horizontal, 16) }.warnings(t).padding()
         }
-        .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
+        .overlay(alignment: .topTrailing) { MiniMap(t: t).overlay { Target(t: t) }.frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
         .overlay(alignment: .topLeading) { if !t.state.walking { Button("Done") { t.goHome() }.buttonStyle(.bordered).padding() } }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
     }

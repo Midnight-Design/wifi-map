@@ -41,7 +41,8 @@ public struct PoseTrack {
         return simd_mix(a.p.vec3, b.p.vec3, SIMD3(repeating: Float((t - a.t) / (b.t - a.t))))
     }
 
-    /// How far the phone may stray during a scan, in metres. The phone shows this limit too.
+    /// How far the phone may stray during a scan, in metres over the floor. The phone draws this limit too.
+    /// Height does not count: lowering the phone is not walking away, and a target seen from above cannot show it.
     public static let reach: Float = 0.8
     public enum Rest: Equatable { case at(SIMD3<Float>), moved, unknown }
     /// Where the phone stood during a scan. Tracking may drop out for part of it, and
@@ -53,14 +54,11 @@ public struct PoseTrack {
             // Hardly seen during the scan: the same place before and after is as good.
             guard let before = near.last(where: { $0.t <= a + 1 }), let after = near.first(where: { $0.t >= b - 1 }) else { return .unknown }
             use = [before, after]
-            if simd_distance(before.p.vec3, after.p.vec3) > reach { return .moved }
+            if Aim.floor(before.p.vec3, after.p.vec3) > reach { return .moved }
             return .at((before.p.vec3 + after.p.vec3) / 2)
         }
-        func mid(_ i: Int) -> Float { let v = use.map { $0.p[i] }.sorted(); return v[v.count / 2] }
-        let m = SIMD3(mid(0), mid(1), mid(2)), first = use[use.startIndex].p.vec3
-        // Near where it began also counts, because that is the distance the user is shown.
-        let off = min(use.filter { simd_distance($0.p.vec3, m) > reach }.count, use.filter { simd_distance($0.p.vec3, first) > reach }.count)
-        return off * 10 > use.count ? .moved : .at(m)
+        let s = Stand(use.map(\.p.vec3), reach: reach)
+        return s.outside * 10 > use.count ? .moved : .at(s.middle)
     }
     /// Whether the phone knew where it was at some point since `t`.
     public func placed(since t: Double) -> Bool { poses.reversed().prefix { $0.t >= t }.contains(where: \.ok) }
