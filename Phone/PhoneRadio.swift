@@ -19,6 +19,25 @@ final class PhoneRadio: Ears {
     var live: Bool { last.map { now - $0.t < 5 } ?? false }
     /// The switch on the first screen.
     static var enabled: Bool { UserDefaults.standard.object(forKey: "signalOn") as? Bool ?? true }
+    /// Whether the app may start the shortcut by itself. A shortcut the user started from Shortcuts
+    /// earns one try, because one made without its first step would leave them in the Shortcuts app.
+    enum AutoStart: Int { case unknown, worthTrying, tried, works }
+    static var autoStart: AutoStart {
+        get { AutoStart(rawValue: UserDefaults.standard.integer(forKey: "autoStart")) ?? .unknown }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "autoStart") }
+    }
+    private var startedAt = 0.0, calledHere = 0.0, awaySince: Double?, stuckAway = false
+    func beforeStart() { startedAt = now; awaySince = nil; stuckAway = false }
+    /// How the last start by this app went. Nil until the shortcut has called for a few seconds. Only calls
+    /// while this app is in front show that it came back.
+    var verdict: AutoStart? { stuckAway ? .tried : calledHere > startedAt + 3 ? .works : nil }
+    /// The shortcut is running, with or without a reading. If it keeps calling while another app is in
+    /// front, it did not bring this one back first. A single call can still come in the middle of a good switch.
+    @MainActor func call() {
+        if Self.autoStart == .unknown { Self.autoStart = .worthTrying }
+        guard UIApplication.shared.applicationState == .background else { awaySince = nil; calledHere = now; return }
+        if let a = awaySince { if now - a > 3, a - startedAt < 10 { stuckAway = true } } else { awaySince = now }
+    }
     /// When the shortcut was last told to stop.
     private var told: Double?
 
@@ -75,6 +94,7 @@ struct RecordReading: AppIntent {
             if PhoneRadio.shared.ignoresStop() { throw Stopped.noWalk }
             return .result(value: "stop")
         }
+        PhoneRadio.shared.call()
         // Off Wi-Fi there is nothing to read. An error here would end the shortcut's loop.
         if rssi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .result(value: "go") }
         guard let r = Channel.number(rssi) else { throw Stopped.notANumber }

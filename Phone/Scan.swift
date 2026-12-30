@@ -25,7 +25,7 @@ struct ClearBand: View {
     @State private var since = Date.now
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { c in
-            if c.date.timeIntervalSince(since) > 10, UserDefaults.standard.bool(forKey: "signalReady"), PhoneRadio.enabled, !PhoneRadio.shared.live { Label("No signal readings right now. Lag and speed still record.", systemImage: "wifi.exclamationmark").font(.callout).multilineTextAlignment(.center) }
+            if c.date.timeIntervalSince(since) > 10, PhoneRadio.autoStart != .unknown, PhoneRadio.enabled, !PhoneRadio.shared.live { Label("No signal readings right now. Lag and speed still record.", systemImage: "wifi.exclamationmark").font(.callout).multilineTextAlignment(.center) }
             if PhoneRadio.shared.unclear { Label("Two bands share this channel number, so signal is not recorded. Choose Band to walk on the first screen.", systemImage: "questionmark.circle").font(.callout).multilineTextAlignment(.center) }
         }
     }
