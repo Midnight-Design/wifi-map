@@ -4,12 +4,12 @@ import Foundation
 public struct ScanStep: Codable, Equatable, Sendable {
     /// The scan this step belongs to.
     public var id = UUID()
-    /// Which stretch of the ring this step fills.
+    /// Which stretch of the bar this step fills.
     public var from: Double, to: Double
     /// How long it usually takes, and how long it has run.
     public var seconds: Double, spent = 0.0
 
-    /// Short of a full ring, because only a saved scan may close it.
+    /// Short of a full bar, because only a saved scan may fill it.
     public static let brim = 0.95
     public static func plan(_ seconds: [Double]) -> [ScanStep] {
         let id = UUID(), all = max(seconds.reduce(0, +), 0.001); var done = 0.0
@@ -28,14 +28,14 @@ public struct ScanResult: Codable, Equatable, Sendable {
     public init(id: UUID, saved: Bool) { self.id = id; self.saved = saved }
 }
 
-/// Turns the states a recorder sends into a ring that only moves forward and closes only for a saved scan.
-public struct ScanRing: Equatable, Sendable {
+/// Turns the states a recorder sends into a bar that only moves forward and fills up only for a saved scan.
+public struct ScanFill: Equatable, Sendable {
     public enum Phase: Sendable { case idle, filling, saved, failed }
     public private(set) var phase = Phase.idle
     /// When the scan ended.
     public private(set) var ended = 0.0
     private var step = ScanStep(from: 0, to: 0, seconds: 1), began = 0.0
-    /// How far the ring was from the new step when it changed. It catches up instead of jumping.
+    /// How far the bar was from the new step when it changed. It catches up instead of jumping.
     private var lag = 0.0, changed = 0.0
     /// An older Mac names neither its steps nor its results, so there the number of stops tells.
     private var stops = 0, named = false
