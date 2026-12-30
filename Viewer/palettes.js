@@ -1,6 +1,6 @@
 // Colours for the three bands, alone and combined. No DOM, so it runs under node --test.
 
-const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+export const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 export const hex = c => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
 
 /** `one` is each band alone, in the order 2.4, 5, 6. `two` is 2.4+5, 2.4+6, 5+6. Pairs are
@@ -47,14 +47,14 @@ export const LOOKS = {
 
 // At home all three bands are usually usable, which would wash the map out. The curve
 // widens the differences between them; the ends stay put.
-const CURVE = 1.8;
+export const CURVE = 1.8;
 const share = (v, lo, hi) => Number.isFinite(v) ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0;
 
-const parsed = new WeakMap();   // hex colours as numbers, because this runs for every pixel
-/** One colour for three signals. One strong band gives its own colour, two give the pair's, three give `all`. */
+/** paint.js does the same on the graphics chip; change them together.
+ *  One colour for three signals. One strong band gives its own colour, two give the pair's, three give `all`. */
 export function mix(p, v, lo, hi, out = [0, 0, 0]) {
   if (p.blend) { const c = p.blend(v.map(x => share(x, lo, hi))); for (let n = 0; n < 3; n++) out[n] = c[n]; return out; }
-  let c = parsed.get(p); if (!c) parsed.set(p, c = { none: rgb(p.none), all: rgb(p.all), one: p.one.map(rgb), two: p.two.map(rgb) });
+  const c = { none: rgb(p.none), all: rgb(p.all), one: p.one.map(rgb), two: p.two.map(rgb) };
   const a = share(v[0], lo, hi) ** CURVE, b = share(v[1], lo, hi) ** CURVE, d = share(v[2], lo, hi) ** CURVE;
   // The strongest band, and the weakest, which names the pair left over.
   const i = a >= b && a >= d ? 0 : b >= d ? 1 : 2, k = d <= a && d <= b && i !== 2 ? 2 : b <= a && i !== 1 ? 1 : 0;

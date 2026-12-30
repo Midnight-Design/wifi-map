@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
-import { storeys, levelOf, bounds, grid, thin, estimate, inside, soften, CELL } from './field.js';
-import { LOOKS, mix, hex } from './palettes.js';
+import { storeys, levelOf, bounds, grid, estimate, inside, CELL } from './field.js';
+import { LOOKS, mix, hex, rgb } from './palettes.js';
+import { paint, sheet, warm } from './paint.js';
 import { span, splitOwn, interference, advise, tag, sources, without, HIDDEN } from './channels.js';
 import { roams, combine } from './roam.js';
 import { demoData } from './demo.js';
@@ -58,74 +59,15 @@ function size() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, 
   // Centre the house in the space the panels leave free.
   camera.setViewOffset(w, h, side() ? 180 : 0, state.cut ? 90 : 8, w, h); if (!touched && levels) fit(); redraw(); }
 addEventListener('resize', size);
-// iOS takes the graphics memory away in the background. three.js rebuilds it, but only a new frame shows it.
-$('view').addEventListener('webglcontextrestored', redraw);
+// iOS takes the graphics memory away in the background. three.js rebuilds everything but the painted maps.
+$('view').addEventListener('webglcontextrestored', () => { if (levels) paintAll(); redraw(); });
 renderer.setAnimationLoop(() => { orbit.update(); glide(); if (dirty) { dirty = false; renderer.render(scene, camera); placeLabels(); } });
 
-const rampCache = new WeakMap();
 function rampRGB(ramp, t) {
-  if (!rampCache.has(ramp)) rampCache.set(ramp, ramp.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))));
-  const s = rampCache.get(ramp), f = Math.min(1, Math.max(0, t)) * (s.length - 1), i = Math.min(s.length - 2, Math.floor(f));
-  return s[i].map((a, k) => a + (s[i + 1][k] - a) * (f - i));
+  const f = Math.min(1, Math.max(0, t)) * (ramp.length - 1), i = Math.min(ramp.length - 2, Math.floor(f)), a = rgb(ramp[i]), b = rgb(ramp[i + 1]);
+  return a.map((v, k) => v + (b[k] - v) * (f - i));
 }
 const norm = (m, v) => (v - m.lo) / (m.hi - m.lo);
-
-const S = 8;   // image pixels per map cell. paintMix divides by it with >> 3.
-const hatched = (i, j) => look().gap[+((i + j) % 24 < 3)];
-const got = { v: NaN, q: 0 };   // reused, because this runs for every pixel
-/** Smoothed value and confidence at an image pixel, left in `got`. Not a number where unknown. */
-function sample(g, i, j) {
-  const fx = (i + .5) / S - .5, fz = (j + .5) / S - .5, i0 = Math.floor(fx), j0 = Math.floor(fz);
-  let sw = 0, sv = 0, sc = 0;
-  for (let n = 0; n < 4; n++) {
-    const di = n & 1, dj = n >> 1, a = i0 + di, b = j0 + dj; if (a < 0 || b < 0 || a >= g.nx || b >= g.nz) continue;
-    const k = b * g.nx + a, v = g.v[k]; if (v !== v) continue;
-    const w = (di ? fx - i0 : 1 - fx + i0) * (dj ? fz - j0 : 1 - fz + j0); sw += w; sv += w * v; sc += w * g.c[k];
-  }
-  got.v = sw > 0.01 ? sv / sw : NaN; got.q = sw > 0.01 ? Math.min(1, sc / sw * 1.25) : 0;
-}
-function texture(c) { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }
-
-/** Trims a painted map to the floor's outline. */
-function trim(x, l) {
-  if (!l.floors.length) return;
-  x.globalCompositeOperation = 'destination-in'; x.beginPath();
-  for (const f of l.floors) f.forEach(([a, b], i) => x[i ? 'lineTo' : 'moveTo']((a - box.x0) / CELL * S, (b - box.z0) / CELL * S));
-  x.fill('nonzero');
-}
-/** The three bands as one image. A spot counts as measured only where every band with readings is. */
-function paintMix(f, m, l) {
-  const g = f.g, soft = f.bands.map(b => b.heard && soften(b.g)), W = g.nx * S, H = g.nz * S, c = el('canvas', { width: W, height: H }), x = c.getContext('2d'), im = x.createImageData(W, H), use = f.bands.filter(b => b.heard);
-  const p = pal(), v = [NaN, NaN, NaN], rgb = [0, 0, 0], out = im.data;
-  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    if (!g.in[(j >> 3) * g.nx + (i >> 3)]) continue;
-    let q = use.length ? 1 : 0;
-    for (let b = 0; b < 3; b++) { v[b] = NaN; if (soft[b]) { sample(soft[b], i, j); v[b] = got.v; q = Math.min(q, got.q); } }
-    const hatch = hatched(i, j), o = (j * W + i) * 4; mix(p, v, m.lo, m.hi, rgb);
-    for (let n = 0; n < 3; n++) out[o + n] = rgb[n] * q + hatch[n] * (1 - q); out[o + 3] = 255;
-  }
-  x.putImageData(im, 0, 0); trim(x, l); return texture(c);
-}
-
-/** The heat map as an image: colour, hatching where unknown, and a line at the trouble threshold. */
-function paint(g, m, l) {
-  g = soften(g); const line = look().line;
-  const W = g.nx * S, H = g.nz * S, c = el('canvas', { width: W, height: H }), x = c.getContext('2d'), im = x.createImageData(W, H);
-  const val = new Float32Array(W * H).fill(NaN);
-  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    if (!g.in[Math.floor(j / S) * g.nx + Math.floor(i / S)]) continue;
-    const hatch = hatched(i, j), o = (j * W + i) * 4, out = im.data; sample(g, i, j); const { v, q } = got;
-    if (v === v) { if (q > .15) val[j * W + i] = v; const c = rampRGB(m.ramp, norm(m, v)); for (let n = 0; n < 3; n++) out[o + n] = c[n] * q + hatch[n] * (1 - q); }
-    else for (let n = 0; n < 3; n++) out[o + n] = hatch[n];
-    out[o + 3] = 255;
-  }
-  for (let j = 1; j < H - 1; j++) for (let i = 1; i < W - 1; i++) {
-    const a = val[j * W + i], r = val[j * W + i + 1], d = val[(j + 1) * W + i];
-    if ((a < m.edge) !== (r < m.edge) && a === a && r === r || (a < m.edge) !== (d < m.edge) && a === a && d === d)
-      for (const [p, q] of [[0, 0], [1, 0], [0, 1]]) { const o = ((j + q) * W + i + p) * 4; for (let n = 0; n < 3; n++) im.data[o + n] = line; }
-  }
-  x.putImageData(im, 0, 0); trim(x, l); return texture(c);
-}
 
 /** Cuts door and window holes out of a wall, returning upright boxes. */
 function wallPieces(w, gaps) {
@@ -141,7 +83,7 @@ function wallPieces(w, gaps) {
 }
 
 function clear() {
-  for (const g of groups) { scene.remove(g); g.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); }
+  for (const g of groups) { scene.remove(g); g.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); o.userData.sheet?.dispose(); }); }
   groups = []; maps = []; labels.length = 0; $('labels').replaceChildren();
 }
 function build() {
@@ -167,7 +109,7 @@ function build() {
     for (const f of l.furniture) { const o = new THREE.Mesh(new THREE.BoxGeometry(...f.size), stuff); o.applyMatrix4(new THREE.Matrix4().fromArray(f.m)); things.add(o); }
     const w = Math.ceil((box.x1 - box.x0) / CELL) * CELL, d = Math.ceil((box.z1 - box.z0) / CELL) * CELL;
     const map = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(THREE.MeshBasicMaterial, { transparent: true, alphaTest: .5, side: THREE.DoubleSide }));
-    map.rotation.x = -Math.PI / 2; map.position.set(box.x0 + w / 2, l.y + .02, box.z0 + d / 2); map.userData.level = n; g.add(map); maps.push(map);
+    map.rotation.x = -Math.PI / 2; map.position.set(box.x0 + w / 2, l.y + .02, box.z0 + d / 2); map.userData = { level: n, sheet: sheet() }; map.material.map = map.userData.sheet.texture; g.add(map); maps.push(map);
     for (const r of l.rooms) rename(label(r.name, g, new THREE.Vector3(r.x, l.y + .1, r.z), n, 'room'), r);
   });
   for (const a of survey?.aps ?? []) {
@@ -248,8 +190,11 @@ function placeLabels() {
   }
 }
 
-function points(m, band, n) {
-  return m.from(survey, band).filter(([p, v]) => p && Number.isFinite(v) && levelOf(levels, p[1]) === n).map(([p, v]) => ({ x: p[0], z: p[2], v }));
+/** Readings for a view, by floor. */
+function points(m, band) {
+  const out = levels.map(() => []);
+  for (const [p, v] of m.from(survey, band)) if (p && Number.isFinite(v)) out[levelOf(levels, p[1])].push({ x: p[0], z: p[2], v });
+  return out;
 }
 /** One band from nothing to full strength, exactly as the combined view draws it. */
 const ramp = i => Array.from({ length: 9 }, (_, n) => hex(mix(mixed() ? pal() : pal().alone ?? pal(), BANDS.map((_, b) => b === i ? n / 8 : 0), 0, 1)));
@@ -262,29 +207,36 @@ function metric() {
 
 /** Every scan covers all bands, so a band missing from one was too weak there. The exception is a band
  *  that is fine close by: macOS sometimes misses one, and that says nothing about the signal. */
-function bandPoints(m, b, n) {
-  const heard = points(m, b, n), pts = [...heard];
+function bandPoints(m, b, n, heard) {
+  const pts = [...heard];
   for (const t of survey.stops) if (t.nets.length && levelOf(levels, t.p[1]) === n && !own(survey, t, b) && !heard.some(p => p.v > -72 && Math.hypot(p.x - t.p[0], p.z - t.p[2]) < 4)) pts.push({ x: t.p[0], z: t.p[2], v: m.lo });
   return pts;
 }
 /** Fields already worked out for this walk, so going back to a view only repaints it. A new walk or a switched-off network is a new `survey`. */
 const done = new WeakMap();
-function fieldsOf(m, mx, heard) {
+function fieldsOf(m, mx) {
   if (!done.has(whole)) done.set(whole, new Map());
   const seen = done.get(whole), key = JSON.stringify([state.metric, mx ? 'rgb' : m.band && band(), [...off.boxes].sort(), [...off.names].sort()]);
-  if (!seen.has(key) && seen.size >= 16) seen.delete(seen.keys().next().value);
-  if (!seen.has(key)) seen.set(key, levels.map((l, n) => {
-    if (!mx) { const pts = points(m, band(), n); return { pts: thin(pts), g: grid(l, pts, box) }; }
-    const bands = BANDS.map((b, i) => { const pts = heard[i] ? bandPoints(m, b, n) : []; return { heard: heard[i], pts: thin(pts), g: grid(l, pts, box) }; });
-    return { bands, pts: bands.flatMap(b => b.pts), g: (bands.find(b => b.heard) ?? bands[0]).g };
-  }));
+  if (!seen.has(key)) {
+    if (seen.size >= 16) seen.delete(seen.keys().next().value);
+    const by = (mx ? BANDS : [band()]).map(b => points(m, b)), heard = by.map(f => f.some(pts => pts.length));
+    seen.set(key, levels.map((l, n) => {
+      if (!mx) { const g = grid(l, by[0][n], box); return { pts: g.pts, g }; }
+      const bands = BANDS.map((b, i) => { const g = grid(l, heard[i] ? bandPoints(m, b, n, by[i][n]) : [], box); return { heard: heard[i], pts: g.pts, g }; });
+      return { bands, pts: bands.flatMap(b => b.pts), g: (bands.find(b => b.heard) ?? bands[0]).g };
+    }));
+  }
   return seen.get(key);
 }
+function paintAll() {
+  const m = metric(), p = mixed() ? pal() : null;
+  fields.forEach((f, n) => paint(renderer, maps[n].userData.sheet, { ...(p ? { grids: f.bands.map(b => b.g), heard: f.bands.map(b => b.heard), p } : { grids: [f.g] }), cover: f.g, m, look: look(), level: levels[n], box }));
+}
 function recolor() {
-  const m = metric(), mx = mixed(), heard = BANDS.map(b => mx && m.from(survey, b).some(([p, v]) => p && Number.isFinite(v)));
-  fields = fieldsOf(m, mx, heard);
-  fields.forEach((f, n) => { const mt = maps[n].material; mt.map?.dispose(); mt.map = mx ? paintMix(f, m, levels[n]) : paint(f.g, m, levels[n]); mt.needsUpdate = true; });
-  if (mx) legendMix(m, heard); else legend(m, fields.some(f => f.pts.length));
+  const m = metric(), mx = mixed();
+  fields = fieldsOf(m, mx);
+  paintAll();
+  if (mx) legendMix(m, fields[0].bands.map(b => b.heard)); else legend(m, fields.some(f => f.pts.length));
   arrange();
 }
 
@@ -602,7 +554,7 @@ async function load(mine) {
 /** Shows a walk that is already loaded. The phone calls this when the map opens. */
 window.openWalk = id => { if (!data?.house) survey = { id }; else if (id && id !== survey?.id && pick(id)) { survey = pick(id); $('survey').value = id; setup(false); } };
 window.pickMap = o => { Object.assign(state, o); refresh('metric'); channels(); };
-dress(); size();
+dress(); size(); warm(renderer).catch(() => {});   // only a head start: without it the first painting prepares the shader itself
 const asked = new URLSearchParams(location.search);
 if (asked.has('walk')) survey = { id: asked.get('walk') };
 if (asked.has('demo')) show(demoData(), true); else await window.reloadMap();
