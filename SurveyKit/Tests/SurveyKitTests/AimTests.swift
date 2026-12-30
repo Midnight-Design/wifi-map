@@ -35,10 +35,7 @@ final class AimTests: XCTestCase {
         s = stand { (60..<70).contains($0) ? 1.5 : 0 }; XCTAssertEqual(s.spot.x, 0); XCTAssertLessThan(s.outside * 10, 140)
     }
 
-    func testZonesMatchTheRuleForAMissedScan() {
-        XCTAssertEqual(Aim(right: 0, ahead: 0.5).zone, .good); XCTAssertEqual(Aim(right: 0.7, ahead: 0).zone, .edge)
-        XCTAssertEqual(Aim(right: PoseTrack.reach, ahead: 0).zone, .edge); XCTAssertEqual(Aim(right: 0, ahead: -0.81).zone, .out)
-        // A phone lowered to the hip has not left the spot.
+    func testLoweringThePhoneIsNotLeavingTheSpot() {
         var t = PoseTrack(); t.add((0..<100).map { Pose(seq: $0, t: Double($0) / 10, p: [0, $0 < 50 ? 1.5 : 0.6, 0], ok: true) })
         guard case .at = t.rest(from: 0, to: 10) else { return XCTFail() }
     }

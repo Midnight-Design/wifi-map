@@ -637,7 +637,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         var c = fix * m; c.columns.3 = SIMD4(p.p.vec3, 1)
         let way = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.interfaceOrientation
         let up = way == .landscapeRight ? c.columns.1 : way == .landscapeLeft ? -c.columns.1 : -c.columns.0
-        aiming.follow(p.p.vec3, camera: c, top: SIMD3(up.x, up.y, up.z), left: state.holdLeft)
+        aiming.follow(p.p.vec3, camera: c, top: SIMD3(up.x, up.y, up.z))
     }
     private func flush() { guard linked else { pending = []; return }; if !pending.isEmpty { tell(.poses(pending)); pending = [] } }
 

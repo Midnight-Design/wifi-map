@@ -60,6 +60,7 @@ struct Scan: View {
             // Apple's view swaps the camera for a finished model once a room ends, which
             // leaves nothing to walk by, so our own camera view covers it.
             LiveView(t: t, active: t.phase != .scanning && t.phase != .finishing).ignoresSafeArea()
+            Target(t: t)
             VStack(spacing: 10) { panel }
                 .padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state, shown: t.together && t.phase == .between).padding(.horizontal, 16) }.warnings(t).padding()
         }
@@ -69,7 +70,7 @@ struct Scan: View {
                 Button { t.setLight(!t.light) } label: { Image(systemName: t.light ? "flashlight.on.fill" : "flashlight.off.fill") }.accessibilityLabel(t.light ? "Turn light off" : "Turn light on")
             }.buttonStyle(.bordered).tint(.white).padding(6).background(.ultraThinMaterial, in: Capsule()).padding()
         }
-        .overlay(alignment: .topTrailing) { MiniMap(t: t).overlay { Target(t: t) }.frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
+        .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
         .alert(title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
             Button(a == .cancel ? "Throw away everything" : "Throw away and rescan", role: .destructive) {

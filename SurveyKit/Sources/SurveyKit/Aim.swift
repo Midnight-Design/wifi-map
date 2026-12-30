@@ -19,9 +19,6 @@ public struct Aim: Equatable, Sendable {
 
     /// The same place to the nearest 2 cm, so a hand that shakes a little does not redraw the screen.
     public var steady: Aim { Aim(right: (right * 50).rounded() / 50, ahead: (ahead * 50).rounded() / 50) }
-
-    public enum Zone: Sendable { case good, edge, out }
-    public var zone: Zone { distance > PoseTrack.reach ? .out : distance > PoseTrack.reach * 0.75 ? .edge : .good }
 }
 
 /// Where someone stands during a scan. The recorder judges the scan by this and the phone draws it, so the two agree.
