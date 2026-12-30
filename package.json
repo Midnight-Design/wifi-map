@@ -1,0 +1,1 @@
+{"private":true,"type":"module","scripts":{"test":"node --test Viewer/test/*.test.js","demo":"python3 -m http.server 8123 -d Viewer"}}

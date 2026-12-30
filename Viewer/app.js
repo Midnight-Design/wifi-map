@@ -1,0 +1,570 @@
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/OrbitControls.js';
+import { storeys, levelOf, bounds, grid, thin, estimate, inside, soften, CELL } from './field.js';
+import { LOOKS, mix, hex } from './palettes.js';
+import { span, splitOwn, interference, advise, tag, sources, without, HIDDEN } from './channels.js';
+import { roams, combine } from './roam.js';
+import { demoData } from './demo.js';
+
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const svg = (tag, at = {}, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in at) e.setAttribute(k, at[k]); if (text != null) e.textContent = text; return e; };
+
+const best = nets => nets.length ? nets.reduce((a, b) => a.rssi > b.rssi ? a : b) : null;
+const own = (s, st, band) => best(splitOwn(st.nets, s.ownNames).own.filter(n => n.band === band && s.ownNames.includes(n.ssid)));
+const BANDS = ['2.4', '5', '6'];
+const METRICS = {
+  signal: { name: 'Signal', unit: 'dBm', band: true, good: true, lo: -85, hi: -40, edge: -67, edgeText: 'Weak past −67', from: (s, b) => [
+    ...s.live.filter(q => q.p && q.band === b).map(q => [q.p, q.rssi]), ...s.stops.map(t => [t.p, own(s, t, b)?.rssi])] },
+  lag: { name: 'Lag', unit: 'ms', lo: 0, hi: 60, edge: 30, edgeText: 'Calls suffer past 30', from: s => s.live.map(q => [q.p, q.rtt]) },
+  loss: { name: 'Dropouts', unit: '%', lo: 0, hi: 10, edge: 2, edgeText: 'Noticeable past 2%', from: s => s.live.map(q => [q.p, q.sent ? 100 * q.lost / q.sent : null]) },
+  speed: { name: 'Speed', unit: 'Mbps', good: true, lo: 0, hi: 1000, edge: 100, edgeText: 'Under 100', from: s => s.stops.map(t => [t.p, t.down]) },
+  neighbors: { name: 'Interference', unit: 'dBm', band: true, lo: -95, hi: -50, edge: -75, edgeText: 'In the way past −75', from: (s, b) => s.stops.filter(t => t.nets.length).map(t => {
+    const o = own(s, t, b) ?? usual(s, b); return [t.p, o ? interference(o, splitOwn(t.nets, s.ownNames).others) : null]; }) },
+};
+/** Our channel on a band, from anywhere it was heard. */
+const usual = (s, b) => best(s.stops.flatMap(t => splitOwn(t.nets, s.ownNames).own.filter(n => n.band === b)));
+
+const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, moves: true, look: 'dark', palette: {} };
+try { if (LOOKS[localStorage.look]) state.look = localStorage.look; state.palette = JSON.parse(localStorage.palette ?? '{}'); } catch {}
+const look = () => LOOKS[state.look];
+const pal = () => look().palettes[state.palette[state.look]] ?? Object.values(look().palettes)[0];
+/** Sources switched off by the user, kept between walks and launches. */
+const off = { boxes: new Set(), names: new Set() };
+try { const o = JSON.parse(localStorage.off ?? '{}'); off.boxes = new Set(o.boxes); off.names = new Set(o.names); } catch {}
+let data, whole, survey, levels, box, fields = [], groups = [], maps = [], pins = [], moves = [], touched = false;
+
+const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.localClippingEnabled = true;
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#101419');
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 300);
+const orbit = new OrbitControls(camera, $('view'));
+orbit.enableDamping = true; orbit.maxPolarAngle = Math.PI * 0.49;
+scene.add(new THREE.HemisphereLight('#ffffff', '#3a4048', 2.4));
+const sun = new THREE.DirectionalLight('#ffffff', 1.4); sun.position.set(6, 14, 4); scene.add(sun);
+const plane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 1e6);
+const mat = (T, o) => new T({ clippingPlanes: [plane], ...o });
+
+/** All three bands at once, as red, green and blue. Only signal has a value for every band. */
+const mixed = () => state.band === 'rgb' && state.metric === 'signal';
+const band = () => state.band === 'rgb' ? '6' : state.band;
+
+/** Whether a panel takes the right side. On a phone panels open from the bottom, over the map. */
+const side = () => innerWidth > 600 && (state.chan || state.nets || state.roam);
+let dirty = true;
+const redraw = () => { dirty = true; };
+orbit.addEventListener('change', redraw); orbit.addEventListener('start', () => { touched = true; });
+function size() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h;
+  // Centre the house in the space the panels leave free.
+  camera.setViewOffset(w, h, side() ? 180 : 0, state.cut ? 90 : 8, w, h); if (!touched && levels) fit(); redraw(); }
+addEventListener('resize', size);
+renderer.setAnimationLoop(() => { orbit.update(); glide(); if (dirty) { dirty = false; renderer.render(scene, camera); placeLabels(); } });
+
+const rampCache = new WeakMap();
+function rampRGB(ramp, t) {
+  if (!rampCache.has(ramp)) rampCache.set(ramp, ramp.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))));
+  const s = rampCache.get(ramp), f = Math.min(1, Math.max(0, t)) * (s.length - 1), i = Math.min(s.length - 2, Math.floor(f));
+  return s[i].map((a, k) => a + (s[i + 1][k] - a) * (f - i));
+}
+const norm = (m, v) => (v - m.lo) / (m.hi - m.lo);
+
+const S = 8;   // image pixels per map cell
+const hatched = (i, j) => look().gap[+((i + j) % 24 < 3)];
+/** Smoothed value and confidence at an image pixel, or null where unknown. */
+function sample(g, i, j) {
+  const fx = (i + .5) / S - .5, fz = (j + .5) / S - .5, i0 = Math.floor(fx), j0 = Math.floor(fz);
+  let sw = 0, sv = 0, sc = 0;
+  for (const [di, dj] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    const a = i0 + di, b = j0 + dj; if (a < 0 || b < 0 || a >= g.nx || b >= g.nz) continue;
+    const k = b * g.nx + a; if (Number.isNaN(g.v[k])) continue;
+    const w = (di ? fx - i0 : 1 - fx + i0) * (dj ? fz - j0 : 1 - fz + j0); sw += w; sv += w * g.v[k]; sc += w * g.c[k];
+  }
+  return sw > 0.01 ? { v: sv / sw, q: Math.min(1, sc / sw * 1.25) } : null;
+}
+function texture(c) { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }
+
+/** Trims a painted map to the floor's outline. */
+function trim(x, l) {
+  if (!l.floors.length) return;
+  x.globalCompositeOperation = 'destination-in'; x.beginPath();
+  for (const f of l.floors) f.forEach(([a, b], i) => x[i ? 'lineTo' : 'moveTo']((a - box.x0) / CELL * S, (b - box.z0) / CELL * S));
+  x.fill('nonzero');
+}
+/** The three bands as one image. A spot counts as measured only where every band with readings is. */
+function paintMix(f, m, l) {
+  const g = f.g, soft = f.bands.map(b => b.heard && soften(b.g)), W = g.nx * S, H = g.nz * S, c = el('canvas', { width: W, height: H }), x = c.getContext('2d'), im = x.createImageData(W, H), use = f.bands.filter(b => b.heard);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    if (!g.in[Math.floor(j / S) * g.nx + Math.floor(i / S)]) continue;
+    const hatch = hatched(i, j), got = soft.map(g => g ? sample(g, i, j) : null), known = use.length && got.filter(Boolean).length === use.length;
+    const q = known ? Math.min(...got.filter(Boolean).map(s => s.q)) : 0;
+    im.data.set([...mix(pal(), got.map(s => s?.v), m.lo, m.hi).map((a, n) => a * q + hatch[n] * (1 - q)), 255], (j * W + i) * 4);
+  }
+  x.putImageData(im, 0, 0); trim(x, l); return texture(c);
+}
+
+/** The heat map as an image: colour, hatching where unknown, and a line at the trouble threshold. */
+function paint(g, m, l) {
+  g = soften(g); const line = look().line;
+  const W = g.nx * S, H = g.nz * S, c = el('canvas', { width: W, height: H }), x = c.getContext('2d'), im = x.createImageData(W, H);
+  const val = new Float32Array(W * H).fill(NaN);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    if (!g.in[Math.floor(j / S) * g.nx + Math.floor(i / S)]) continue;
+    const hatch = hatched(i, j), s = sample(g, i, j);
+    let rgb = hatch;
+    if (s) { val[j * W + i] = s.q > .15 ? s.v : NaN; rgb = rampRGB(m.ramp, norm(m, s.v)).map((a, n) => a * s.q + hatch[n] * (1 - s.q)); }
+    im.data.set([...rgb, 255], (j * W + i) * 4);
+  }
+  for (let j = 1; j < H - 1; j++) for (let i = 1; i < W - 1; i++) {
+    const a = val[j * W + i], r = val[j * W + i + 1], d = val[(j + 1) * W + i];
+    if ((a < m.edge) !== (r < m.edge) && a === a && r === r || (a < m.edge) !== (d < m.edge) && a === a && d === d)
+      for (const [p, q] of [[0, 0], [1, 0], [0, 1]]) { const o = ((j + q) * W + i + p) * 4; for (let n = 0; n < 3; n++) im.data[o + n] = line; }
+  }
+  x.putImageData(im, 0, 0); trim(x, l); return texture(c);
+}
+
+/** Cuts door and window holes out of a wall, returning upright boxes. */
+function wallPieces(w, gaps) {
+  const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]); if (len < 0.05) return [];
+  const u = [(w.b[0] - w.a[0]) / len, (w.b[1] - w.a[1]) / len], along = p => (p[0] - w.a[0]) * u[0] + (p[1] - w.a[1]) * u[1];
+  const off = p => Math.abs((p[0] - w.a[0]) * -u[1] + (p[1] - w.a[1]) * u[0]);
+  const holes = gaps.filter(g => off(g.a) < .3 && off(g.b) < .3).map(g => ({ s: Math.max(0, Math.min(along(g.a), along(g.b))), e: Math.min(len, Math.max(along(g.a), along(g.b))), g })).filter(h => h.e - h.s > .1).sort((a, b) => a.s - b.s);
+  const out = [], add = (s, e, y0, y1) => { if (e - s > .02 && y1 - y0 > .02) out.push({ x: w.a[0] + u[0] * (s + e) / 2, z: w.a[1] + u[1] * (s + e) / 2, y: (y0 + y1) / 2, w: e - s, h: y1 - y0, r: -Math.atan2(u[1], u[0]) }); };
+  let at = 0;
+  for (const h of holes) { if (h.s < at) h.s = at; if (h.e <= h.s) continue; add(at, h.s, w.y0, w.y1); add(h.s, h.e, w.y0, h.g.y0); add(h.s, h.e, h.g.y1, w.y1); at = h.e; }
+  add(at, len, w.y0, w.y1);
+  return out;
+}
+
+function build() {
+  const k = look(); scene.background = new THREE.Color(k.back);
+  for (const g of groups) { scene.remove(g); g.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); }
+  groups = []; maps = []; labels.length = 0; $('labels').replaceChildren();
+  levels.forEach((l, n) => {
+    const g = new THREE.Group(); groups.push(g); scene.add(g);
+    const walls = mat(THREE.MeshBasicMaterial, { color: k.wall, transparent: true, opacity: k.wallAt, depthWrite: false, side: THREE.DoubleSide });
+    for (const w of l.walls) for (const p of wallPieces(w, l.gaps)) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h, .05), walls); mesh.position.set(p.x, p.y, p.z); mesh.rotation.y = p.r; g.add(mesh);
+    }
+    // Only the top of each wall and one line per corner, so the shape reads without a cage of edges.
+    const edge = [], corners = [];
+    for (const { a, b, y0, y1 } of l.walls) {
+      edge.push(a[0], y1, a[1], b[0], y1, b[1]);
+      for (const [x, z] of [a, b]) if (!corners.some(c => Math.hypot(c[0] - x, c[1] - z) < .35)) { corners.push([x, z]); edge.push(x, y0, z, x, y1, z); }
+    }
+    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(edge, 3)), mat(THREE.LineBasicMaterial, { color: k.edge, transparent: true, opacity: k.edgeAt, depthWrite: false })));
+    for (const f of l.floors) {
+      const shape = new THREE.Shape(f.map(([x, z]) => new THREE.Vector2(x, z))), slab = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: .1, bevelEnabled: false }), mat(THREE.MeshBasicMaterial, { color: k.slab, side: THREE.DoubleSide }));
+      slab.rotation.x = Math.PI / 2; slab.position.y = l.y - .01; g.add(slab);
+    }
+    const stuff = mat(THREE.MeshStandardMaterial, { color: k.things, transparent: true, opacity: .2, depthWrite: false }), things = new THREE.Group(); things.name = 'stuff'; g.add(things);
+    for (const f of l.furniture) { const o = new THREE.Mesh(new THREE.BoxGeometry(...f.size), stuff); o.applyMatrix4(new THREE.Matrix4().fromArray(f.m)); things.add(o); }
+    const w = Math.ceil((box.x1 - box.x0) / CELL) * CELL, d = Math.ceil((box.z1 - box.z0) / CELL) * CELL;
+    const map = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(THREE.MeshBasicMaterial, { transparent: true, alphaTest: .5, side: THREE.DoubleSide }));
+    map.rotation.x = -Math.PI / 2; map.position.set(box.x0 + w / 2, l.y + .02, box.z0 + d / 2); map.userData.level = n; g.add(map); maps.push(map);
+    for (const r of l.rooms) rename(label(r.name, g, new THREE.Vector3(r.x, l.y + .1, r.z), n, 'room'), r);
+  });
+  for (const a of survey?.aps ?? []) {
+    const n = levelOf(levels, a.p[1]), m = new THREE.Mesh(new THREE.SphereGeometry(.1, 24, 16), mat(THREE.MeshBasicMaterial, { color: k.mark, depthTest: false, transparent: true }));
+    m.position.set(...a.p); const ring = new THREE.Mesh(new THREE.TorusGeometry(.24, .014, 8, 48), mat(THREE.MeshBasicMaterial, { color: k.mark, depthTest: false, transparent: true, opacity: .8 })); m.renderOrder = ring.renderOrder = 10; ring.rotation.x = Math.PI / 2; m.add(ring); groups[n].add(m);
+    label(a.name, groups[n], new THREE.Vector3(a.p[0], a.p[1] + .8, a.p[2]), n, 'ap');
+  }
+  pins = (survey?.stops ?? []).map((s, i) => {
+    const n = levelOf(levels, s.p[1]), m = new THREE.Mesh(new THREE.SphereGeometry(.065, 16, 12), mat(THREE.MeshBasicMaterial, { color: k.mark }));
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(.08, .022, 8, 28), mat(THREE.MeshBasicMaterial, { color: k.rim })); rim.rotation.x = Math.PI / 2; m.add(rim);
+    m.position.set(s.p[0], levels[n].y + .06, s.p[2]); m.userData = { stop: s, i }; groups[n].add(m); return m;
+  });
+  // A diamond where the device changed band, larger and coloured where it changed access point.
+  moves = (whole?.roams ?? []).map(r => {
+    const n = levelOf(levels, r.p[1]), ap = r.kind === 'ap', m = new THREE.Mesh(new THREE.OctahedronGeometry(ap ? .17 : .12), mat(THREE.MeshBasicMaterial, { color: ap ? '#f08a4b' : k.mark }));
+    const rim = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), mat(THREE.LineBasicMaterial, { color: k.rim })); m.add(rim);
+    m.position.set(r.p[0], levels[n].y + .3, r.p[2]); m.userData = { roam: r }; groups[n].add(m); return m;
+  });
+  const dots = levels.map(() => []);
+  for (const p of survey?.path ?? []) dots[levelOf(levels, p[1])].push(...p);
+  dots.forEach((v, n) => { const o = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(v, 3)), mat(THREE.PointsMaterial, { color: k.mark, size: .045, transparent: true, opacity: .7 })); o.name = 'path'; groups[n].add(o); });
+}
+
+/** The blue dot: where the phone is now. It lives outside the floors so a rebuild does not blink it. */
+const me = new THREE.Mesh(new THREE.SphereGeometry(.16, 24, 16), new THREE.MeshBasicMaterial({ color: '#338ced', depthTest: false, transparent: true }));
+const halo = new THREE.Mesh(new THREE.TorusGeometry(.2, .035, 8, 40), new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false, transparent: true }));
+halo.rotation.x = Math.PI / 2; me.add(halo); me.renderOrder = 20; halo.renderOrder = 21; me.visible = false; scene.add(me);
+let at = null; const goal = new THREE.Vector3();
+function glide() {
+  const n = at && levels ? levelOf(levels, at[1]) : -1, seen = n >= 0 && (state.level < 0 || state.level === n);
+  if (me.visible !== seen) { me.visible = seen; if (seen) me.position.set(at[0], levels[n].y + .2 + n * +$('spread').value, at[2]); dirty = true; }
+  if (!seen) return;
+  goal.set(at[0], levels[n].y + .2 + n * +$('spread').value, at[2]);
+  if (me.position.distanceToSquared(goal) > 1e-5) { me.position.lerp(goal, .18); dirty = true; }
+}
+/** The Mac app calls this a few times a second. Null means the phone has lost its place. */
+window.here = p => { at = p; };
+
+const labels = [];
+function label(text, parent, at, level, cls = '') { const e = el('span', { textContent: text, className: cls }); e.style.display = 'none'; $('labels').append(e); labels.push({ e, parent, at, level, cls }); return e; }
+/** Click a room's name to change it. The Mac app keeps the name with the house. */
+function rename(e, r) {
+  e.title = 'Click to rename';
+  e.onclick = () => {
+    const i = el('input', { value: r.name, maxLength: 40 }); i.setAttribute('aria-label', 'Room name'); let over = false;
+    const end = keep => {
+      if (over) return; over = true; const name = i.value.trim(); if (keep && name && name !== r.name) {
+        r.name = name; data.house.names = [...(data.house.names ?? []).filter(n => Math.hypot(...n.p.map((v, k) => v - r.p[k])) > .5), { p: r.p, name }];
+        window.webkit?.messageHandlers?.names?.postMessage(JSON.stringify({ house: data.house.id, names: data.house.names }));
+      }
+      e.textContent = r.name; redraw();
+    };
+    i.onkeydown = k => { k.stopPropagation(); if (k.key === 'Enter') end(true); if (k.key === 'Escape') end(false); }; i.onblur = () => end(true); i.onclick = k => k.stopPropagation();
+    e.replaceChildren(i); i.focus(); i.select();
+  };
+}
+/** Whether a floor above hides this point. */
+function covered(p, level) {
+  const eye = camera.position; if (eye.y <= p.y) return false;
+  for (let k = level + 1; k < levels.length; k++) {
+    if (!groups[k].visible) continue;
+    const y = levels[k].y + groups[k].position.y, t = (y - p.y) / (eye.y - p.y); if (t <= 0 || t >= 1) continue;
+    const x = p.x + (eye.x - p.x) * t, z = p.z + (eye.z - p.z) * t;
+    if (plane.distanceToPoint(v3b.set(x, y, z)) >= 0 && levels[k].floors.some(f => inside(f, x, z))) return true;
+  }
+  return false;
+}
+const v3b = new THREE.Vector3();
+const v3 = new THREE.Vector3();
+function placeLabels() {
+  const taken = [];
+  for (const l of [...labels].sort((a, b) => (b.e.className === 'ap') - (a.e.className === 'ap'))) {
+    v3.copy(l.at); const cutOff = plane.distanceToPoint(v3) < 0; v3.add(l.parent.position); const under = l.cls === 'room' && covered(v3, l.level); v3.project(camera);
+    const x = (v3.x + 1) / 2 * innerWidth, y = (1 - v3.y) / 2 * innerHeight, w = l.e.textContent.length * 6.5 + 14;
+    const hit = taken.some(t => Math.abs(t[0] - x) < (t[2] + w) / 2 + 4 && Math.abs(t[1] - y) < 24);
+    const show = l.parent.visible && !cutOff && !under && (state.names || l.cls !== 'room') && v3.z < 1 && !hit; l.e.style.display = show ? '' : 'none';
+    if (show) { taken.push([x, y, w]); l.e.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px) translate(-50%,-50%)`; }
+  }
+}
+
+function points(m, band, n) {
+  return m.from(survey, band).filter(([p, v]) => p && Number.isFinite(v) && levelOf(levels, p[1]) === n).map(([p, v]) => ({ x: p[0], z: p[2], v }));
+}
+/** One band from nothing to full strength, exactly as the combined view draws it. */
+const ramp = i => Array.from({ length: 9 }, (_, n) => hex(mix(mixed() ? pal() : pal().alone ?? pal(), BANDS.map((_, b) => b === i ? n / 8 : 0), 0, 1)));
+function metric() {
+  const m = METRICS[state.metric];
+  if (state.metric === 'signal') return { ...m, ramp: ramp(BANDS.indexOf(band())) };
+  if (state.metric !== 'speed') return { ...m, ramp: look().bad };
+  const top = Math.max(200, ...survey.stops.map(s => s.down ?? 0)); return { ...m, ramp: look().good, hi: Math.ceil(top / 100) * 100 };
+}
+
+/** Every scan covers all bands, so a band missing from one was too weak there. The exception is a band
+ *  that is fine close by: macOS sometimes misses one, and that says nothing about the signal. */
+function bandPoints(m, b, n) {
+  const heard = points(m, b, n), pts = [...heard];
+  for (const t of survey.stops) if (t.nets.length && levelOf(levels, t.p[1]) === n && !own(survey, t, b) && !heard.some(p => p.v > -72 && Math.hypot(p.x - t.p[0], p.z - t.p[2]) < 4)) pts.push({ x: t.p[0], z: t.p[2], v: m.lo });
+  return pts;
+}
+function recolor() {
+  const m = metric(), mx = mixed(), heard = BANDS.map(b => mx && m.from(survey, b).some(([p, v]) => p && Number.isFinite(v)));
+  fields = levels.map((l, n) => {
+    if (!mx) { const pts = points(m, band(), n); return { pts: thin(pts), g: grid(l, pts, box) }; }
+    const bands = BANDS.map((b, i) => { const pts = heard[i] ? bandPoints(m, b, n) : []; return { heard: heard[i], pts: thin(pts), g: grid(l, pts, box) }; });
+    return { bands, pts: bands.flatMap(b => b.pts), g: (bands.find(b => b.heard) ?? bands[0]).g };
+  });
+  fields.forEach((f, n) => { const mt = maps[n].material; mt.map?.dispose(); mt.map = mx ? paintMix(f, m, levels[n]) : paint(f.g, m, levels[n]); mt.needsUpdate = true; });
+  if (mx) legendMix(m, heard); else legend(m, fields.some(f => f.pts.length));
+  arrange();
+}
+
+const notes = m => [el('div', { className: 'key' }, el('i', { className: 'unk' }), 'Not measured', ...(m?.edge != null ? [el('i', { className: 'edge' }), m.edgeText] : [])),
+  ...(hiddenHere() ? [el('div', { className: 'key' }, `${hiddenHere()} switched off in Networks`)] : [])];
+const nothing = () => el('p', { textContent: hiddenHere() ? 'Nothing left to show here with these networks off.' : 'This walk has no readings for this view.' });
+const ends = m => el('div', { className: 'ends' }, el('span', { textContent: `${m.lo}` }), el('span', { textContent: `${m.hi} ${m.unit}` }));
+/** Colour choices, for the views that show bands. */
+function choose() {
+  const s = el('select', { onchange: () => { state.palette[state.look] = s.value; try { localStorage.palette = JSON.stringify(state.palette); } catch {} recolor(); channels(); } }, ...Object.entries(look().palettes).map(([k, p]) => el('option', { value: k, textContent: p.name, selected: p === pal() })));
+  s.setAttribute('aria-label', 'Colors'); return s;
+}
+const bar = colors => { const i = el('i', { className: 'bar' }); i.style.background = `linear-gradient(90deg, ${colors.join()})`; return i; };
+function legendMix(m, heard) {
+  const p = pal(), dot = (c, t) => { const i = el('i', { className: 'dot' }); i.style.background = c; return el('span', {}, i, t); };
+  $('legend').replaceChildren(el('div', { className: 'top' }, el('b', { textContent: 'Signal' }), choose()),
+    ...(heard.some(Boolean) ? [...BANDS.map((b, i) => el('div', { className: 'row' }, el('span', { textContent: `${b} GHz` }), heard[i] ? bar(ramp(i)) : 'not heard')),
+      el('div', { className: 'row' }, el('span'), ends(m)),
+      el('div', { className: 'dots' }, dot(p.two[0], '2.4 + 5'), dot(p.two[1], '2.4 + 6'), dot(p.two[2], '5 + 6'), dot(p.all, 'All'))] : [nothing()]), ...notes());
+}
+function legend(m, any) {
+  $('legend').replaceChildren(el('div', { className: 'top' }, el('b', { textContent: m.name + (m.band ? `, ${band()} GHz` : '') }), ...(state.metric === 'signal' ? [choose()] : [el('span', { textContent: `${state.look === 'dark' ? 'brighter' : 'darker'} is ${m.good ? 'better' : 'worse'}` })])),
+    ...(any ? [bar(m.ramp), ends(m)] : [nothing()]), ...notes(any ? m : null));
+}
+
+let ribbon;
+function arrange() {
+  const spread = +$('spread').value;
+  groups.forEach((g, n) => { g.position.y = n * spread; g.visible = state.level < 0 || state.level === n; g.getObjectByName('path').visible = state.path; g.getObjectByName('stuff').visible = state.stuff; });
+  for (const p of pins) p.visible = state.spots;
+  for (const m of moves) m.visible = state.moves;
+  const ax = state.axis, lo = ax ? box.z0 : box.x0, hi = ax ? box.z1 : box.x1, at = lo + (hi - lo) * +$('cutpos').value;
+  plane.normal.set(ax ? 0 : -1, 0, ax ? -1 : 0); plane.constant = state.cut ? at : 1e6;
+  if (ribbon) { for (const r of ribbon) { r.parent?.remove(r); r.geometry.dispose(); r.material.dispose(); } ribbon = null; }
+  $('section').hidden = !state.cut; $('cutrow').hidden = !state.cut; $('axis').hidden = !state.cut;
+  if (state.cut) section(at);
+  redraw();
+}
+
+/** Colours the cut face and charts each floor along it. */
+function section(at) {
+  const m = metric(), ax = state.axis, a0 = ax ? box.x0 : box.z0, a1 = ax ? box.x1 : box.z1, N = 90, rows = [], mx = mixed();
+  ribbon = [];
+  levels.forEach((l, n) => {
+    const parts = mx ? fields[n].bands : [fields[n]], use = mx ? parts.filter(b => b.heard).length : 1, row = [], pos = [], col = [];
+    for (let i = 0; i <= N; i++) {
+      const s = a0 + (a1 - a0) * i / N, x = ax ? s : at, z = ax ? at : s;
+      const indoors = !l.floors.length || l.floors.some(f => inside(f, x, z)), es = parts.map(f => indoors ? estimate(l, f.pts, x, z) : null).map(e => e && e.c > .15 ? e.v : null);
+      row.push({ s: s - a0, all: es, v: use && es.filter(v => v != null).length === use ? es.find(v => v != null) : null });
+    }
+    for (let i = 0; i < N; i++) {
+      if (row[i].v == null || row[i + 1].v == null) continue;
+      const P = (r, y) => ax ? [r.s + a0, y, at - .02] : [at - .02, y, r.s + a0];
+      const q = [P(row[i], l.y), P(row[i + 1], l.y), P(row[i + 1], l.top), P(row[i], l.y), P(row[i + 1], l.top), P(row[i], l.top)];
+      const c = new THREE.Color().setRGB(...(mx ? mix(pal(), row[i].all, m.lo, m.hi) : rampRGB(m.ramp, norm(m, row[i].v))).map(k => k / 255), THREE.SRGBColorSpace);
+      for (const v of q) { pos.push(...v); col.push(c.r, c.g, c.b); }
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: .82 }));
+    groups[n].add(mesh); ribbon.push(mesh); rows.push(row);
+  });
+  // One line per floor, or per band and floor. Upper floors are dashed when colour is taken by the band.
+  const lines = !mx ? rows.map((row, n) => ({ row, name: levelName(n), color: look().floors[n % 3], dash: n > 0 }))
+    : rows.flatMap((row, n) => state.level >= 0 && state.level !== n ? [] : BANDS.flatMap((b, i) => fields[n].bands[i].heard ? [{ row: row.map(q => ({ s: q.s, v: q.all[i] })), name: `${b} ${levels.length > 1 ? levelName(n).toLowerCase() : 'GHz'}`, color: pal().one[i], dash: n > 0 }] : []));
+  sectionChart(m, lines, a1 - a0, mx);
+}
+
+const levelName = n => levels.length === 1 ? 'House' : n === 0 ? 'Downstairs' : n === levels.length - 1 ? 'Upstairs' : `Floor ${n + 1}`;
+function sectionChart(m, lines, len, mx) {
+  const rows = lines.map(l => l.row), W = Math.max(360, $('section').clientWidth - 32), H = 150, L = 38, R = mx ? 108 : 82, T = 8, B = 22, X = s => L + (W - L - R) * s / len, Y = v => T + (H - T - B) * (1 - Math.min(1, Math.max(0, norm(m, v))));
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${m.name} along the cut, by floor` });
+  for (const v of [m.lo, (m.lo + m.hi) / 2, m.hi]) { s.append(svg('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: look().grid }), svg('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, Math.round(v))); }
+  for (let d = 0; d <= len; d += 2) s.append(svg('text', { x: X(d), y: H - 5, 'text-anchor': 'middle' }, d + (d ? '' : ' m')));
+  const ends = [];
+  rows.forEach((r, n) => {
+    let d = '', pen = false; for (const q of r) { if (q.v == null) { pen = false; continue; } d += `${pen ? 'L' : 'M'}${X(q.s).toFixed(1)},${Y(q.v).toFixed(1)}`; pen = true; }
+    s.append(svg('path', { d, fill: 'none', stroke: lines[n].color, 'stroke-dasharray': lines[n].dash ? '5 4' : 'none', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+    const e = r.findLast(q => q.v != null); if (e) ends.push({ n, x: X(e.s), y: Y(e.v) });
+  });
+  ends.sort((a, b) => a.y - b.y).forEach((e, i) => { if (i && e.y - ends[i - 1].y < 14) e.y = ends[i - 1].y + 14; const t = svg('text', { x: W - R + 6, y: e.y + 4 }, lines[e.n].name); t.style.fill = 'var(--ink)'; s.append(svg('circle', { cx: e.x, cy: e.y, r: 0 }), svg('rect', { x: W - R + 0, y: e.y - 1, width: 4, height: 3, fill: lines[e.n].color }), t); });
+  const hair = svg('line', { y1: T, y2: H - B, stroke: 'var(--ink)', visibility: 'hidden' }); s.append(hair);
+  s.addEventListener('pointermove', ev => {
+    const b = s.getBoundingClientRect(), d = ((ev.clientX - b.left) / b.width * W - L) / (W - L - R) * len; if (d < 0 || d > len || !rows.length) return leave();
+    hair.setAttribute('x1', X(d)); hair.setAttribute('x2', X(d)); hair.setAttribute('visibility', 'visible');
+    const i = Math.round(d / len * (rows[0].length - 1)); tip(ev, `${d.toFixed(1)} m along`, rows.map((r, n) => `${lines[n].name}: ${r[i].v == null ? 'not measured' : fmt(m, r[i].v)}`));
+  });
+  const leave = () => { hair.setAttribute('visibility', 'hidden'); $('tip').hidden = true; }; s.addEventListener('pointerleave', leave);
+  let say = `${m.name} along the cut${mx ? ', by band' : ''}`;
+  if (rows.length > 1 && !mx) {
+    const diff = rows[0].map((q, i) => q.v != null && rows.at(-1)[i].v != null ? rows.at(-1)[i].v - q.v : null).filter(v => v != null).sort((a, b) => a - b), md = diff[diff.length >> 1];
+    if (md != null) say = `Along this cut, upstairs is ${Math.abs(md).toFixed(0)} ${m.unit === 'dBm' ? 'dB' : m.unit} ${md < 0 ? 'lower' : 'higher'} than downstairs`;
+  }
+  $('section').replaceChildren(el('h2', { textContent: say }), s);
+}
+const fmt = (m, v) => `${v.toFixed(m.unit === '%' ? 1 : 0)} ${m.unit}`;
+
+function tip(ev, head, lines) {
+  const t = $('tip'); t.replaceChildren(el('b', { textContent: head }), ...lines.map(x => el('div', { textContent: x }))); t.hidden = false;
+  t.style.left = Math.min(ev.clientX + 14, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = Math.min(ev.clientY + 14, innerHeight - t.offsetHeight - 8) + 'px';
+}
+const ray = new THREE.Raycaster();
+$('view').addEventListener('pointermove', ev => {
+  if (ev.buttons || !survey) { $('tip').hidden = true; return; }
+  ray.setFromCamera(new THREE.Vector2(ev.clientX / innerWidth * 2 - 1, 1 - ev.clientY / innerHeight * 2), camera);
+  const move = state.moves && ray.intersectObjects(moves.filter(p => p.parent.visible), false).find(h => plane.distanceToPoint(h.point) >= 0);
+  if (move) return tip(ev, moved(move.object.userData.roam), cost(move.object.userData.roam));
+  const m = metric(), pin = state.spots && ray.intersectObjects(pins.filter(p => p.parent.visible), false).find(h => plane.distanceToPoint(h.point) >= 0);
+  if (pin) {
+    const { stop, i } = pin.object.userData, bands = ['2.4', '5', '6'].map(b => [b, own(survey, stop, b)]).filter(([, n]) => n).map(([b, n]) => `${b} GHz: ${n.rssi} dBm`);
+    return tip(ev, `Scan spot ${i + 1}`, [...(bands.length ? bands : stop.nets.length ? ['Your network was not heard here'] : []), ...(stop.down ? [`${Math.round(stop.down)} Mbps`] : [])]);
+  }
+  for (const h of ray.intersectObjects(maps.filter((_, n) => groups[n].visible))) {
+    if (plane.distanceToPoint(h.point) < 0) continue;
+    const n = h.object.userData.level, g = fields[n].g, i = Math.floor((h.point.x - box.x0) / CELL), j = Math.floor((h.point.z - box.z0) / CELL), k = j * g.nx + i;
+    if (i < 0 || j < 0 || i >= g.nx || j >= g.nz || !g.in[k]) continue;
+    if (mixed()) return tip(ev, levelName(n), BANDS.map((b, x) => { const f = fields[n].bands[x], v = f.g.v[k]; return `${b} GHz: ${!f.heard || Number.isNaN(v) ? 'not measured' : v <= m.lo ? `${m.lo} ${m.unit} or weaker` : fmt(m, v)}`; }));
+    return Number.isNaN(g.v[k]) ? tip(ev, 'Not measured', [levelName(n)]) : tip(ev, fmt(m, g.v[k]), [levelName(n), g.c[k] > .95 ? 'Measured here' : 'Estimated from nearby readings']);
+  }
+  $('tip').hidden = true;
+});
+$('view').addEventListener('pointerleave', () => { $('tip').hidden = true; });
+
+/** One hump per network, as wide as its channel. */
+function channelChart(band, nets, names) {
+  const W = 324, H = 110, B = 18, T = 14, [f0, f1] = { '2.4': [2400, 2485], '5': [5160, 5900], '6': [5945, 7125] }[band];
+  const X = f => (f - f0) / (f1 - f0) * W, Y = r => T + (H - B - T) * (1 - Math.min(1, Math.max(0, (r + 95) / 65)));
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Networks on ${band} GHz` });
+  s.append(svg('line', { x1: 0, x2: W, y1: H - B, y2: H - B, stroke: look().grid }));
+  const ticks = { '2.4': [1, 6, 11], '5': [36, 64, 100, 132, 161], '6': [1, 37, 69, 101, 133, 165, 197, 229] }[band];
+  for (const c of ticks) { const [a, b] = span({ band, ch: c }); s.append(svg('text', { x: Math.min(W - 11, Math.max(8, X((a + b) / 2))), y: H - 4, 'text-anchor': 'middle' }, c)); }
+  const mine = new Set(splitOwn(nets, names).own), tint = pal().one[BANDS.indexOf(band)];
+  for (const n of [...nets].filter(n => n.band === band).sort((a, b) => mine.has(a) - mine.has(b))) {
+    const [a, b] = span(n), x0 = X(a), x1 = X(b), k = (x1 - x0) * .15, y = Y(n.rssi), me = mine.has(n);
+    const p = svg('path', { d: `M${x0},${H - B}Q${x0},${y} ${x0 + k},${y}L${x1 - k},${y}Q${x1},${y} ${x1},${H - B}Z`, fill: me ? tint : look().other, 'fill-opacity': me ? .35 : .1, stroke: me ? tint : look().other, 'stroke-opacity': me ? 1 : .45, 'stroke-width': me ? 1.5 : 1 });
+    const title = n.ssid || 'Hidden network'; p.addEventListener('pointermove', e => tip(e, title, [`Channel ${n.ch}, ${n.width} MHz wide`, `${n.rssi} dBm at its strongest`])); p.addEventListener('pointerleave', () => { $('tip').hidden = true; });
+    s.append(p);
+    if (me && n.ssid && names.includes(n.ssid)) { const t = svg('text', { x: Math.min(W - 24, Math.max(24, (x0 + x1) / 2)), y: y - 4, 'text-anchor': 'middle' }, 'Yours'); t.style.fill = 'var(--ink)'; s.append(t); }
+  }
+  return s;
+}
+
+function channels() {
+  const box = $('channels'); box.hidden = !state.chan; if (!state.chan) return;
+  const at = survey.stops.filter(s => s.nets.length).filter(s => state.level < 0 || levelOf(levels, s.p[1]) === state.level), kids = [el('h2', { textContent: 'Channels' })];
+  if (!at.length) { box.replaceChildren(...kids, el('p', { textContent: 'Hold still for a scan during a walk to see your neighbors here.' })); return; }
+  kids.push(el('p', { textContent: `${state.level < 0 ? 'Whole house' : levelName(state.level)}, from ${at.length} scan${at.length > 1 ? 's' : ''}. Each network is shown at its strongest.` }));
+  const top = new Map(); for (const n of at.flatMap(s => s.nets)) { const k = (n.bssid ?? n.ssid) + n.band; if (!top.has(k) || top.get(k).rssi < n.rssi) top.set(k, n); }
+  const nets = [...top.values()];
+  for (const band of ['2.4', '5', '6']) {
+    kids.push(el('h3', { textContent: `${band} GHz` }));
+    const cur = best(splitOwn(nets, survey.ownNames).own.filter(n => n.band === band));
+    if (cur) {
+      const a = advise(band, cur, at, survey.ownNames), quiet = v => v <= -90;
+      kids.push(el('p', { className: 'say', textContent: a.move ? `Try channel ${a.best.ch} instead of ${cur.ch}. Neighbors are about ${Math.round(a.now.level - a.best.level)} dB quieter there.`
+        : quiet(a.now.level) ? `Channel ${cur.ch} is clear. Keep it.` : `Channel ${cur.ch} is about as good as any. Keep it.` }));
+    } else kids.push(el('p', { textContent: 'Your network was not heard on this band.' }));
+    kids.push(channelChart(band, nets, survey.ownNames));
+    const mine = new Set(splitOwn(nets, survey.ownNames).own), rows = nets.filter(n => n.band === band).sort((a, b) => b.rssi - a.rssi);
+    if (rows.length) kids.push(el('details', {}, el('summary', { textContent: `List ${rows.length} network${rows.length > 1 ? 's' : ''}` }), el('table', {}, el('tr', {}, ...['Network', '', 'Channel', 'Width', 'Strongest'].map(t => el('th', { textContent: t }))),
+      ...rows.map(n => el('tr', {}, ...[n.ssid || 'Hidden', mine.has(n) ? 'yours' : '', n.ch, `${n.width} MHz`, `${n.rssi} dBm`].map(t => el('td', { textContent: t })))))));
+  }
+  box.replaceChildren(...kids);
+}
+
+const hiddenHere = () => { const s = sources(whole); return s.boxes.filter(b => off.boxes.has(b.key)).length + s.names.filter(n => off.names.has(n.key)).length; };
+const nameOf = n => n.key === HIDDEN ? 'Networks with no name' : n.key;
+/** Where a source was loudest, which is the best clue to which box it is. */
+function near(p) {
+  const n = levelOf(levels, p[1]), room = levels[n].rooms.map(r => ({ r, d: Math.hypot(r.x - p[0], r.z - p[2]) })).sort((a, b) => a.d - b.d)[0];
+  return room && room.d < 4 ? `near ${room.r.name.toLowerCase()}, ${levelName(n).toLowerCase()}` : levelName(n).toLowerCase();
+}
+function networks() {
+  const box = $('networks'); box.hidden = !state.nets; if (!state.nets) return;
+  const { boxes, names } = sources(whole), scroll = box.scrollTop;
+  if (!boxes.length) { box.replaceChildren(el('h2', { textContent: 'Networks' }), el('p', { textContent: 'Hold still for a scan during a walk to list networks here.' })); return; }
+  const row = (set, key, title, detail, rssi) => {
+    const c = el('input', { type: 'checkbox', checked: !set.has(key), onchange: () => { c.checked ? set.delete(key) : set.add(key); apply(); } });
+    c.dataset.key = key; return el('label', { className: c.checked ? '' : 'off' }, c, el('span', { textContent: title }), `${rssi} dBm`, el('small', { textContent: detail }));
+  };
+  const ghz = e => [...e.bands].sort((a, b) => a - b).join(', ') + ' GHz';
+  const all = fn => () => { off.boxes.clear(); off.names.clear(); fn?.(); apply(); };
+  const one = boxes.filter(b => b.mine).length === 1; let count = 0;
+  box.replaceChildren(el('h2', { textContent: 'Networks' }), el('p', { textContent: 'Switch one off to see the maps and channel advice without it.' }),
+    el('div', { className: 'group' }, el('button', { textContent: 'Show all', onclick: all() }), el('button', { textContent: 'Only mine', onclick: all(() => boxes.filter(b => !b.mine).forEach(b => off.boxes.add(b.key))) })),
+    el('h3', { textContent: 'Access points' }),
+    ...boxes.map(b => row(off.boxes, b.key, b.mine ? (one ? 'Your access point' : `Your access point ${++count}`) : [...b.names].join(', ') || 'No name', `${ghz(b)}, strongest ${near(b.at)}${b.key.startsWith('name:') ? '' : `, ID ${b.key.slice(-5)}`}`, b.rssi)),
+    el('h3', { textContent: 'Network names' }),
+    ...names.map(n => row(off.names, n.key, nameOf(n), `${n.mine ? 'Yours, ' : ''}${ghz(n)}`, n.rssi)));
+  box.scrollTop = scroll;
+}
+const moved = r => r.kind === 'band' ? `Switched from ${r.from.band} to ${r.to.band} GHz` : `${r.sure ? 'Moved' : 'Probably moved'} to another access point`;
+const cost = r => [`Signal ${r.from.rssi ?? '?'} before, ${r.to.rssi ?? '?'} dBm after`, ...(r.kind === 'ap' && r.sure ? [`${r.from.bssid.slice(-5)} to ${r.to.bssid.slice(-5)}, now ${r.to.band} GHz`] : []), r.lost ? `${r.lost} ping${r.lost > 1 ? 's' : ''} lost` : 'No dropout'];
+function roaming() {
+  const box = $('roaming'); box.hidden = !state.roam; if (!state.roam) return;
+  const list = whole.roams.filter(r => state.level < 0 || levelOf(levels, r.p[1]) === state.level), ap = list.filter(r => r.kind === 'ap');
+  // Holding on past this point means a device stays on a far access point when a nearer one would do.
+  const late = ap.filter(r => r.from.rssi < -75).length;
+  box.replaceChildren(el('h2', { textContent: 'Roaming' }), el('p', { textContent: `${ap.length} move${ap.length === 1 ? '' : 's'} between access points, ${list.length - ap.length} between bands.` }),
+    ...(late ? [el('p', { className: 'say', textContent: `${late} time${late > 1 ? 's' : ''} it held on until the signal was below −75 dBm. Lowering the access points' power, or turning on 802.11k and 802.11v, helps it move sooner.` })] : []),
+    ...list.map(r => el('div', { className: 'move' }, el('b', { textContent: moved(r) }), el('small', { textContent: `${near(r.p)}. ${cost(r).join('. ')}.` }))));
+}
+function apply() {
+  try { localStorage.off = JSON.stringify({ boxes: [...off.boxes], names: [...off.names] }); } catch {}
+  const focus = document.activeElement?.dataset?.key, list = [...document.querySelectorAll('#networks input')].indexOf(document.activeElement);
+  survey = without(whole, off); recolor(); channels(); networks();
+  if (focus != null) document.querySelectorAll('#networks input')[list]?.focus();
+}
+
+const TOGGLES = ['cut', 'path', 'spots', 'moves', 'names', 'stuff', 'chan', 'nets', 'roam'], PANELS = ['chan', 'nets', 'roam'];
+const some = (k, b) => METRICS[k].from(survey, b).some(([p, v]) => p && Number.isFinite(v));
+/** Views and bands this walk has readings for. While there are none yet, all of them. */
+const views = () => { const l = Object.keys(METRICS).filter(k => METRICS[k].band ? BANDS.some(b => some(k, b)) : some(k)); return l.length ? l : Object.keys(METRICS); };
+/** All bands together only means something where they were measured together: at all-band scans, or in joined walks. */
+const mixes = () => heardOn().length > 1 && (survey.id === 'all' || survey.stops.some(s => s.nets.length) || !survey.live.length);
+const busiest = l => l.map(b => [survey.live.filter(q => q.band === b).length, b]).sort((a, b) => b[0] - a[0])[0][1];
+const heardOn = () => { const l = BANDS.filter(b => some(state.metric, b)); return l.length ? l : BANDS; };
+function buttons() {
+  const options = (id, list, value) => $(id).replaceChildren(...list.map(([v, t]) => el('option', { value: v, textContent: t, selected: v === value })));
+  options('metric', views().map(k => [k, METRICS[k].name]), state.metric);
+  options('level', [[-1, 'All floors'], ...levels.map((_, n) => [n, levelName(n)])], state.level); $('level').hidden = levels.length < 2;
+  const on = state.band === 'rgb' && !mixed() ? band() : state.band, bands = heardOn(), list = [...(state.metric === 'signal' && mixes() ? [['rgb', 'All']] : []), ...bands.map(b => [b, b])];
+  $('band').replaceChildren(...list.map(([v, t]) => { const b = el('button', { textContent: t, title: v === 'rgb' ? 'All bands' : `${t} GHz`, onclick: () => { state.band = v; refresh('band'); } }); b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', on === v); return b; }));
+  $('band').hidden = !METRICS[state.metric].band;
+  for (const k of TOGGLES) $(k).setAttribute('aria-pressed', state[k]);
+  const nets = whole.stops.some(s => s.nets.length); $('chan').hidden = $('nets').hidden = !nets; $('roam').hidden = $('moves').hidden = !whole.roams.length;
+  document.body.classList.toggle('chan', state.chan || state.nets || state.roam);
+}
+/** Switches between the dark and paper looks. The Mac app follows with its own panel. */
+function dress() {
+  document.body.classList.toggle('paper', state.look === 'paper');
+  $('look').replaceChildren(...Object.entries(LOOKS).map(([k, l]) => { const b = el('button', { textContent: l.name, onclick: () => { state.look = k; try { localStorage.look = k; } catch {} dress(); if (levels) { build(); arrange(); recolor(); channels(); } } }); b.setAttribute('aria-pressed', k === state.look); return b; }));
+  window.webkit?.messageHandlers?.look?.postMessage(state.look);
+}
+/** Moves off a view or band this walk has nothing for. */
+function land() {
+  if (!views().includes(state.metric)) state.metric = views()[0];
+  const b = heardOn(); if (METRICS[state.metric].band && (state.band === 'rgb' && state.metric === 'signal' ? !mixes() : !b.includes(band()))) state.band = busiest(b);
+}
+function refresh(key) { land(); buttons(); if (key === 'metric' || key === 'band') recolor(); else arrange(); if (['level', ...PANELS].includes(key)) { channels(); networks(); roaming(); } }
+$('metric').onchange = e => { state.metric = e.target.value; refresh('metric'); };
+$('level').onchange = e => { state.level = +e.target.value; refresh('level'); };
+for (const k of TOGGLES) $(k).onclick = () => { state[k] = !state[k]; if (state[k] && PANELS.includes(k)) for (const o of PANELS) if (o !== k) state[o] = false; refresh(k); size(); };
+addEventListener('pointerdown', e => { if (!$('show').contains(e.target)) $('show').open = false; });
+addEventListener('keydown', e => { if (e.key === 'Escape') $('show').open = false; });
+$('axis').onclick = () => { state.axis ^= 1; arrange(); };
+$('spread').oninput = $('cutpos').oninput = arrange;
+$('survey').onchange = e => { survey = pick(e.target.value); setup(false); };
+
+function setup(frame) {
+  const s = survey ?? { id: '', live: [], stops: [], path: [], aps: [], ownNames: [] }; whole = tag({ ...s, roams: s.roams ?? roams(s.live) }); survey = without(whole, off);
+  levels = storeys(data.house); box = bounds(levels, survey.path);
+  if (state.level >= levels.length) state.level = -1;
+  if (!whole.stops.some(t => t.nets.length)) state.chan = state.nets = false; if (!whole.roams.length) state.roam = false;
+  land(); build(); buttons(); recolor(); channels(); networks(); roaming();
+  if (frame) fit();
+}
+/** Moves the camera so the house fills the space the toolbar and panels leave free. */
+function fit() {
+  const gap = +$('spread').value, c = new THREE.Vector3((box.x0 + box.x1) / 2, (levels.at(-1).top + (levels.length - 1) * gap) / 2, (box.z0 + box.z1) / 2), dir = new THREE.Vector3(.75, .95, 1.1).normalize();
+  const wide = 1 - (side() ? 420 : 80) / innerWidth, high = 1 - (state.cut ? 340 : 130) / innerHeight, tan = Math.tan(camera.fov * Math.PI / 360);
+  const right = new THREE.Vector3().crossVectors(camera.up, dir).normalize(), up = new THREE.Vector3().crossVectors(dir, right);
+  const pts = levels.flatMap((l, n) => (l.floors.length ? l.floors.flat() : [[box.x0, box.z0], [box.x1, box.z1]]).flatMap(([x, z]) => [l.y, l.top].map(y => new THREE.Vector3(x, y + n * gap, z))));
+  let d = 20;
+  // Perspective shifts the middle of the picture as the camera moves, so settle in a few rounds.
+  for (let round = 0; round < 6; round++) {
+    const at = pts.map(p => { const q = p.clone().sub(c), z = d - q.dot(dir); return [q.dot(right) / z, q.dot(up) / z]; });
+    const [x0, x1, y0, y1] = [0, 1].flatMap(k => [Math.min(...at.map(a => a[k])), Math.max(...at.map(a => a[k]))]);
+    c.addScaledVector(right, (x0 + x1) / 2 * d).addScaledVector(up, (y0 + y1) / 2 * d);
+    d *= Math.max((x1 - x0) / 2 / (tan * camera.aspect * wide), (y1 - y0) / 2 / (tan * high));
+    if (!(d > 3)) d = 3;
+  }
+  orbit.target.copy(c); camera.position.copy(c).addScaledVector(dir, d); orbit.update(); redraw();
+}
+
+/** One walk, or all of them joined when they were walked band by band. */
+const pick = id => id === 'all' && data.surveys.length > 1 ? combine(data.surveys) : data.surveys.find(s => s.id === id);
+function show(d, frame) {
+  const keep = survey?.id; data = d; $('demo').hidden = !d.demo;
+  $('empty').hidden = !!d.house; if (!d.house) return;
+  survey = pick(keep) ?? (d.surveys[0]?.band ? pick('all') : null) ?? d.surveys[0];
+  $('survey').hidden = d.surveys.length < 2; $('survey').replaceChildren(...(d.surveys.length > 1 ? [{ id: 'all', name: 'All walks together' }] : []).concat(d.surveys).map(s => el('option', { value: s.id, textContent: s.name, selected: s.id === survey?.id })));
+  setup(frame);
+}
+$('showdemo').onclick = () => show(demoData(), true);
+
+/** The Mac app calls this after saving. Pass an id to switch to that walk. */
+window.reloadMap = async id => {
+  const r = await fetch('data/index.json').catch(() => null), d = r?.ok ? await r.json() : { house: null, surveys: [] };
+  if (data?.demo && !d.house) return;
+  const first = !data?.house || data.demo || data.house.id !== d.house?.id; if (first) touched = false;
+  // A house still being scanned grows, so keep it in frame until the user takes over.
+  if (id) survey = { id }; show(d, first || (d.live && !touched));
+};
+window.pickMap = o => { Object.assign(state, o); refresh('metric'); channels(); };
+dress(); size();
+const asked = new URLSearchParams(location.search);
+if (asked.has('walk')) survey = { id: asked.get('walk') };
+if (asked.has('demo')) show(demoData(), true); else await window.reloadMap();
+document.body.dataset.ready = '1';

@@ -1,0 +1,88 @@
+<img src="docs/images/logo.png" width="128" alt="">
+
+# WiFi Map
+
+Walk your home with an iPhone and get a 3D map of its Wi-Fi: signal on each band, lag, dropouts,
+speed, interference from neighbors, and where devices switch between bands or access points.
+
+![The example house, with signal on all three bands](docs/images/example.png)
+
+*This is the built-in example house. Run `make demo` to try it in a browser without a phone.*
+
+## What you can measure
+
+| | iPhone + Mac | iPhone alone |
+|---|---|---|
+| Lag, dropouts, speed | Yes | Yes |
+| Signal on the band you are connected to | 4 readings a second | Through a shortcut you make once (experimental) |
+| Signal on the other bands | At each stop | No |
+| Neighbors' networks and channel advice | Yes | No |
+| Roaming between bands and access points | Yes | With the shortcut |
+
+Use both if you can. iOS does not let apps read signal strength or list nearby networks, on any
+iPhone. Having 6 GHz (iPhone 15 Pro and later Pro models, and the iPhone 16 and 17) does not change that.
+
+## What you need
+
+- An iPhone Pro or Pro Max with LiDAR (12 Pro or later) on iOS 17 or later
+- A Mac on macOS 14 or later with [Xcode](https://apps.apple.com/app/xcode/id497799835). You need it to install the phone app, even if you then use the phone alone
+- [Homebrew](https://brew.sh), then `brew install xcodegen`
+- An Apple Account. A free one works
+
+## Install
+
+1. Open Xcode, then Settings, Accounts. Add your Apple Account, click Manage Certificates, then **+**, Apple Development.
+2. Download this repository and open a terminal in its folder.
+3. Plug in the iPhone, unlock it, and tap **Trust**.
+4. On the iPhone, turn on Settings, Privacy & Security, Developer Mode. It restarts.
+5. Run `make phone`. If the app will not open, trust yourself under Settings, General, VPN & Device Management.
+6. Run `make mac` for the Mac app. Allow location access when asked: macOS hides Wi-Fi names without it.
+
+With a free account the phone app stops opening after 7 days. Run `make phone` again; your house
+and walks are kept as long as you keep the `Local.xcconfig` file, which holds the app's ID.
+
+## Map your home
+
+1. Plug the iPhone into the Mac and open WiFi Map on both. Skip the Mac to use the phone alone.
+2. Tap **Scan house and Wi-Fi together**. Carry the phone in one hand and the open laptop in the other.
+3. Scan one room, tap **Finish this room**, and stand still for the Wi-Fi scan (about 14 seconds with a Mac).
+4. Tap **Scan another spot** a few times in larger rooms. More spots give a sharper map.
+5. Go to the next room and repeat. Do every floor in one go and take the stairs slowly.
+6. Tap **All done**. The map is on the Mac and on the phone.
+
+### One band at a time
+
+A device uses one band at a time and apps cannot choose it. For full detail on each band:
+
+1. On your access point, give each band its own Wi-Fi name.
+2. Join one of those names on the device that is measuring.
+3. Choose that band under **Band to walk**, then walk. The app warns you if the device is on
+   another band. On an iPhone alone it cannot always tell 5 from 6 GHz, because they share some channel
+   numbers, so there it trusts your choice.
+4. Repeat for the others, then choose **All walks together** above the map.
+
+### Roaming
+
+Diamonds mark each place the device switched band; larger orange ones mark a move to another access
+point. The **Roaming** panel lists the signal before and after, and any lost pings.
+
+### Signal strength on the phone alone
+
+Open **Set up signal strength** in the app and follow its five steps. The shortcut reads the signal and
+hands it to the app while you walk. This is new, and how often it can read varies.
+
+## Privacy
+
+Everything stays on your devices. The two apps talk over the cable only, so your floor plan is never
+reachable from the Wi-Fi network. The one outside connection is the speed test, which downloads from
+Cloudflare and can be turned off. The phone's lag test pings your own router.
+
+## For developers
+
+`make test` runs the tests. `tools/fake-phone.py` stands in for the iPhone to test the Mac app.
+The reasons behind the design are in [the design notes](docs/superpowers/specs/2026-12-29-wifi-heatmap-design.md).
+
+- macOS repeats old scan results for about 10 seconds after a real scan. The app refuses those,
+  which is why stops need spacing.
+- `Local.xcconfig` holds your signing team and app ID. It is created for you and ignored by git.
+- The 3D view uses [three.js](Viewer/vendor/LICENSE) (MIT).

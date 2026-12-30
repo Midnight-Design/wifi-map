@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Wi-Fi Map</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script></head>
+<body>
+<canvas id="view" aria-label="3D house with Wi-Fi heat map"></canvas>
+<div id="labels" aria-hidden="true"></div>
+<nav aria-label="Map controls">
+  <select id="survey" aria-label="Walk"></select>
+  <select id="metric" aria-label="What to show"></select>
+  <div id="band" class="seg" role="group" aria-label="Band"></div>
+  <select id="level" aria-label="Floor"></select>
+  <button id="cut" aria-pressed="false">Cutaway</button>
+  <button id="chan" aria-pressed="false">Channels</button>
+  <button id="nets" aria-pressed="false">Networks</button>
+  <button id="roam" aria-pressed="false">Roaming</button>
+  <details id="show"><summary>Show</summary><div>
+    <button id="names" aria-pressed="true">Room names</button>
+    <button id="spots" aria-pressed="true">Scan spots</button>
+    <button id="moves" aria-pressed="true">Roaming points</button>
+    <button id="path" aria-pressed="false">Walking path</button>
+    <button id="stuff" aria-pressed="false">Furniture</button>
+    <label class="slide">Space between floors<input id="spread" type="range" min="0" max="6" step="0.05" value="2.4"></label>
+  </div></details>
+  <div id="look" class="seg" role="group" aria-label="Look"></div>
+  <span id="demo" hidden>Example data, not your house</span>
+</nav>
+<div id="cutrow" hidden><label class="slide">Cut position<input id="cutpos" type="range" min="0" max="1" step="0.005" value="0.5"></label><button id="axis" hidden>Turn cut</button></div>
+<section id="legend" aria-label="Legend"></section>
+<section id="section" hidden aria-label="Signal along the cut"></section>
+<aside id="channels" hidden aria-label="Channels"></aside>
+<aside id="networks" hidden aria-label="Networks"></aside>
+<aside id="roaming" hidden aria-label="Roaming"></aside>
+<div id="tip" hidden></div>
+<div id="empty" hidden><h1>No walk yet</h1><p>Scan the house on the iPhone, then start a walk.</p><button id="showdemo">Show an example house</button></div>
+<script type="module" src="app.js"></script>
+</body></html>

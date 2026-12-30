@@ -1,0 +1,46 @@
+# 3D Wi-Fi heat map: design
+
+Status: built. Used for a full scan of a two-floor house with a Mac and an iPhone Pro.
+
+## Why
+
+See real Wi-Fi coverage through a two-floor house in a way that looks good,
+then use it to decide where to add access points (APs).
+
+## Decisions
+
+| Decision | Reason |
+|---|---|
+| One pass by default: scan rooms and record Wi-Fi together, phone in one hand, laptop in the other | One trip instead of two. The laptop sits up to an arm's length from the phone, which is finer than the map can show anyway. Later walks reuse the house. |
+| Phone and laptop carried together | iOS gives apps no signal strength and no list of nearby networks, on any model; the Mac cannot track position. |
+| The phone can also record alone (`Shared/Walk.swift` runs on both) | Lag, dropouts and speed need no Mac. The device is chosen when a walk starts and never changes partway, or one walk would be split across two clocks. |
+| Signal on the phone alone comes through a shortcut the user makes | Get Network Details in Shortcuts is the only route open to an app without Apple's private approval. The app never asks for the Wi-Fi entitlement, so a free Apple Account can sign it. |
+| The user names the band they are walking | Apps cannot choose a band, and iOS reports channel numbers that 5 and 6 GHz share. A wrong guess would put readings on the wrong map, so unclear ones are not recorded. |
+| Roaming is worked out from the readings, not stored | Old walks get it too, and lag around each switch stays visible. |
+| Only the device that recorded a walk adds to it | Walks are copied both ways. If both could add, one side would have to lose readings. |
+| Deleting a walk affects one device | The other copy is the backup. A list of deleted walks stops it from coming back at the next connection. |
+| Custom iPhone app, not an imported plan | The scan and the walk share coordinates, so nothing is aligned by hand. |
+| The phone's AR session refuses origin moves (`Phone/SteadySession.swift`) | RoomPlan moves the origin to the phone at the start of every room, which stacked each room on the first (measured on iOS 27). |
+| The phone is only mounted for later walks, never for a room scan | Scanning means sweeping the camera up, down and into corners. |
+| USB cable link | No dead spots, no Wi-Fi traffic of its own, and the floor plan stays private. |
+| Live readings while walking, all-band scans only at stops | A real scan takes about 11 s and macOS allows another about 10 s after it ends (measured). |
+| Printed markers are optional | They fix drift, and place a later walk when the phone no longer recognises the house. |
+| No AP planner yet | One AP in one place cannot separate distance, wall and floor loss, so advice would be a guess. Moving the AP to candidate spots and walking each is the reliable way. |
+| No before/after slider yet | Walks can already be switched in the viewer. |
+| No T265, Flipper Zero or Windows VM | The iPhone covers position; the Flipper board sees only 2.4 GHz. |
+
+Interference is worked out from channel overlap and neighbor strength. macOS does
+not report how busy each neighbor is, so a loud idle network looks worse than it is.
+
+Unmeasured areas are always hatched, never filled in with a guess.
+
+## Not yet proven
+
+The signal shortcut on a real walk: how many readings a second it gives, and whether
+iOS keeps it running for a whole house.
+
+## Later
+
+Read signal from the access point itself. It knows how well it hears every device, so a
+phone alone would get signal without the shortcut. It needs a login to the access point and
+differs by brand; SSH is the first thing to try.

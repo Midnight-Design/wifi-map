@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8"><title>Logo</title>
+<!-- Draws the app icon with the viewer's own colours. Serve the project folder and open
+     /tools/logo.html?shape=ios, mac or tile. -->
+<style>body { margin: 0; background: transparent } canvas { display: block }</style>
+<canvas width="1024" height="1024"></canvas>
+<script type="module">
+import { LOOKS, mix } from '../Viewer/palettes.js';
+const shape = new URLSearchParams(location.search).get('shape') ?? 'ios', k = LOOKS.dark, pal = k.palettes.spectrum;
+const x = document.querySelector('canvas').getContext('2d');
+
+// The room is 1 x 1. `a` runs from the back corner to the right, `b` to the left, `h` up.
+const U = [292, 217], V = [-374, 169], H = 330, O = [553, 548];
+const at = (a, b, h = 0) => [O[0] + a * U[0] + b * V[0], O[1] + a * U[1] + b * V[1] - h * H];
+const path = (...p) => { x.beginPath(); p.forEach((q, i) => x[i ? 'lineTo' : 'moveTo'](...at(...q))); };
+const tint = (hex, o) => hex + Math.round(o * 255).toString(16).padStart(2, '0');
+
+if (shape === 'mac') { x.translate(100, 100); x.scale(824 / 1024, 824 / 1024); }
+if (shape !== 'ios') { x.beginPath(); x.roundRect(0, 0, 1024, 1024, 230); x.clip(); }
+const back = x.createLinearGradient(0, 0, 0, 1024); back.addColorStop(0, '#1c232c'); back.addColorStop(1, '#0b0e12');
+x.fillStyle = back; x.fillRect(0, 0, 1024, 1024);
+
+// Back walls: glass, as in the viewer.
+const glass = (o, ...p) => { path(...p); x.closePath(); x.fillStyle = tint(k.wall, o); x.fill(); };
+glass(.10, [0, 0], [1, 0], [1, 0, 1], [0, 0, 1]); glass(.15, [0, 0], [0, 1], [0, 1, 1], [0, 0, 1]);
+
+// Slab under the floor.
+const T = .085;
+path([0, 1], [1, 1], [1, 1, -T], [0, 1, -T]); x.closePath(); x.fillStyle = '#3a4653'; x.fill();
+path([1, 0], [1, 1], [1, 1, -T], [1, 0, -T]); x.closePath(); x.fillStyle = k.slab; x.fill();
+
+// Floor: three made-up signals in dBm, mixed by the same function as the real map.
+const N = 512, f = new OffscreenCanvas(N, N), g = f.getContext('2d'), im = g.createImageData(N, N);
+const blob = (a, b, ca, cb, r) => Math.exp(-((a - ca) ** 2 + (b - cb) ** 2) / r ** 2);
+for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+  const a = i / N, b = j / N;
+  const s = [Math.max(blob(a, b, .84, .3, .6), .55 * blob(a, b, .1, .9, .3)), Math.max(blob(a, b, .1, .2, .58), .5 * blob(a, b, .75, .75, .3)), blob(a, b, .3, .86, .62)];
+  const c = mix(pal, s.map(v => -85 + 46 * v), -85, -40);
+  const q = Math.min(1, Math.max(0, (Math.hypot(1.02 - a, 1.02 - b) - .12) / .2)), hatch = (i + j) % 46 < 9 ? [74, 86, 101] : [33, 40, 48];
+  im.data.set([...c.map((v, n) => v * q + hatch[n] * (1 - q)), 255], (j * N + i) * 4);
+}
+g.putImageData(im, 0, 0);
+x.save(); x.transform(U[0] / N, U[1] / N, V[0] / N, V[1] / N, ...O); x.drawImage(f, 0, 0); x.restore();
+
+// Scan points: white with a dark rim, lying on the floor.
+for (const [a, b] of [[.24, .52], [.62, .2], [.68, .68]]) {
+  const [cx, cy] = at(a, b);
+  x.beginPath(); x.ellipse(cx, cy + 4, 27, 20, 0, 0, 7); x.fillStyle = k.rim; x.fill();
+  x.beginPath(); x.ellipse(cx, cy - 2, 18, 15, 0, 0, 7); x.fillStyle = k.mark; x.fill();
+}
+
+// Front walls and edges.
+glass(.05, [0, 1], [1, 1], [1, 1, 1], [0, 1, 1]); glass(.03, [1, 0], [1, 1], [1, 1, 1], [1, 0, 1]);
+x.lineCap = x.lineJoin = 'round';
+const line = (w, o, ...p) => { path(...p); x.lineWidth = w; x.strokeStyle = tint('#d6e6f5', o); x.stroke(); };
+line(8, .26, [0, 1, 1], [1, 1, 1], [1, 0, 1]); line(8, .3, [1, 1, 1], [1, 1]);
+line(12, .85, [0, 1], [0, 1, 1], [0, 0, 1], [1, 0, 1], [1, 0]); line(12, .85, [0, 0, 1], [0, 0]);
+
+// The access point, with the viewer's ring.
+const [px, py] = at(0, 0, 1), glow = x.createRadialGradient(px, py, 0, px, py, 150);
+glow.addColorStop(0, '#d6ecffaa'); glow.addColorStop(1, '#d6ecff00'); x.fillStyle = glow; x.fillRect(px - 150, py - 150, 300, 300);
+x.beginPath(); x.ellipse(px, py, 86, 40, 0, 0, 7); x.lineWidth = 10; x.strokeStyle = '#ffffffd9'; x.stroke();
+x.beginPath(); x.arc(px, py, 38, 0, 7); x.fillStyle = '#fff'; x.fill();
+</script>

@@ -1,0 +1,9 @@
+.DS_Store
+build/
+.build/
+node_modules/
+*.xcodeproj/
+Local.xcconfig
+.build-test/
+.swiftpm/
+xcuserdata/
