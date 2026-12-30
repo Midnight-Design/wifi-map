@@ -88,28 +88,56 @@ struct SignalSetup: View {
     @ObservedObject var walk: Walk
     let close: () -> Void
     @Environment(\.openURL) private var openURL
-    private let steps = [
+    @State private var adding = false
+    /// Made and signed by `make phone`. Missing when that Mac could not sign it.
+    private let file = Bundle.main.url(forResource: "Wi-Fi signal", withExtension: "shortcut", subdirectory: "Shortcut")
+    private let quick = [
+        "Tap Add the shortcut, choose Shortcuts, then tap Add Shortcut.",
+        "Open Control Center, hold an empty spot, tap Add a Control, then Shortcut, and pick Wi-Fi signal. The Action button works too.",
+        "Run it from there now. Allow what it asks, once.",
+    ]
+    private let byHand = [
         "In Shortcuts, make a new shortcut and name it Wi-Fi signal.",
         "Add Repeat and set it to 5000 times. Put the next four actions inside it.",
         "Add Get Network Details three times. Set them to RSSI, Channel Number and BSSID.",
         "Add Record Wi-Fi Reading from WiFi Map. Fill RSSI, Channel Number and BSSID with those three results.",
-        "Add the shortcut to Control Center or the Action button. Start a walk here first, then run it from there so this app stays open.",
+        "Add the shortcut to Control Center or the Action button, then run it from there now.",
     ]
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack { Text("Signal strength").font(.title2.bold()); Spacer(); Button("Done", action: close) }.padding(20)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("iOS does not let apps read signal strength, but it lets Shortcuts. This shortcut passes it along while you walk. You make it once.").foregroundStyle(.secondary)
-                    ForEach(Array(steps.enumerated()), id: \.offset) { i, s in HStack(alignment: .top, spacing: 12) { Text("\(i + 1)").font(.headline).monospacedDigit().foregroundStyle(.tint); Text(s) } }
+                    Text("iOS does not let apps read signal strength, but it lets Shortcuts. This shortcut passes it along while you walk. You set it up once.").foregroundStyle(.secondary)
+                    if file != nil {
+                        steps(quick)
+                        Button { adding = true } label: { Text("Add the shortcut").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6) }.buttonStyle(.borderedProminent)
+                    } else {
+                        steps(byHand)
+                        Button("Open Shortcuts") { openURL(URL(string: "shortcuts://create-shortcut")!) }.buttonStyle(.borderedProminent)
+                    }
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         let l = PhoneRadio.shared.last, live = l.map { ProcessInfo.processInfo.systemUptime - $0.t < 5 } ?? false
-                        Label(live ? "Working: \(l!.rssi) dBm" : "Run the shortcut now to test it. The reading shows here.", systemImage: live ? "checkmark.circle.fill" : "circle.dotted").font(.headline).foregroundStyle(live ? .green : .secondary)
+                        Label(live ? "Working: \(l!.rssi) dBm" : "When it runs, the reading shows here.", systemImage: live ? "checkmark.circle.fill" : "circle.dotted").font(.headline).foregroundStyle(live ? .green : .secondary)
                     }
-                    Text("It stops by itself about two minutes after a walk ends.").font(.callout).foregroundStyle(.secondary)
-                    Button("Open Shortcuts") { openURL(URL(string: "shortcuts://create-shortcut")!) }.buttonStyle(.borderedProminent)
-                }.padding(.horizontal, 20)
+                    Text("On a walk, start the walk here first, then run the shortcut from Control Center so this app stays open. It stops by itself about two minutes after a walk ends.").font(.callout).foregroundStyle(.secondary)
+                    if file != nil { DisclosureGroup("Make it by hand instead") { steps(byHand).padding(.top, 12) } }
+                }.padding(.horizontal, 20).padding(.bottom, 24)
             }
-        }.onAppear { PhoneRadio.shared.keepAlive(600) }
+        }
+        .sheet(isPresented: $adding) { if let file { ShareFile(file: file).presentationDetents([.medium, .large]) } }
+        .onAppear { PhoneRadio.shared.keepAlive(600) }
     }
+    private func steps(_ list: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(list.enumerated()), id: \.offset) { i, s in HStack(alignment: .top, spacing: 12) { Text("\(i + 1)").font(.headline).monospacedDigit().foregroundStyle(.tint); Text(s) } }
+        }
+    }
+}
+
+/// iOS adds a shortcut only when the user confirms it in the Shortcuts app, and this is the way to hand it one.
+struct ShareFile: UIViewControllerRepresentable {
+    let file: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [file], applicationActivities: nil) }
+    func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
 }
