@@ -58,9 +58,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     @Published var cut: UUID?
     /// The phone lost its place in the middle of a scan, and must recognise a finished room to go on.
     @Published var jumped = false
-    /// Metres from where the running scan began.
-    @Published var strayed: Float?
-    private var scanBegan: SIMD3<Float>?
+    let aiming = Aiming()
     @Published var hint = ""
     @Published var busy: String?
     @Published var message: String?
@@ -165,6 +163,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         case let .ping(id): tell(.pong(id: id, phone: ProcessInfo.processInfo.systemUptime))
         case let .resume(after): pending = history.filter { $0.seq > after }; flush()
         case let .state(s):
+            // The recorder began a moment before its word got here.
+            if s.holdStill != nil, state.holdStill == nil || s.scanFrom != state.scanFrom { let since = s.scanFrom ?? now; aiming.begin(history.reversed().prefix { $0.t >= since }.reversed().filter(\.ok).map(\.p.vec3)) }
             state = s
             if solo, mode != .home { PhoneRadio.shared.keepAlive() }
             // The Mac can pause too. Ignore updates that were sent before our own tap arrived.
@@ -627,18 +627,17 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         let p = Pose(seq: seq, t: t, p: fix.apply(m.position), ok: ok)
         pending.append(p); history.append(p); if history.count > 36_000 { history.removeFirst(6_000) }
         if pending.count >= 3 { flush() }
-        stray(p)
+        follow(p, m)
         let warm = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue; if hot != warm { hot = warm }
     }
-    private func stray(_ p: Pose) {
-        guard state.holdStill != nil else { scanBegan = nil; if strayed != nil { strayed = nil }; return }
-        guard p.ok else { if strayed != nil { strayed = nil }; return }
-        // The recorder began a moment before its word got here.
-        let since = state.scanFrom ?? p.t
-        let from = scanBegan ?? history.reversed().prefix { $0.t >= since }.last(where: \.ok)?.p.vec3 ?? p.p.vec3; scanBegan = from
-        // In steps, so the number does not flicker. Upwards, so it never looks nearer than it is.
-        let d = (simd_distance(from, p.p.vec3) * 20).rounded(.up) / 20
-        if strayed != d { strayed = d }
+    private func follow(_ p: Pose, _ m: simd_float4x4) {
+        // Once it is saving, moving no longer matters.
+        guard let h = state.holdStill, !h.hasPrefix("Saving") else { return }
+        guard p.ok else { return aiming.lost() }
+        var c = fix * m; c.columns.3 = SIMD4(p.p.vec3, 1)
+        let way = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.interfaceOrientation
+        let up = way == .landscapeRight ? c.columns.1 : way == .landscapeLeft ? -c.columns.1 : -c.columns.0
+        aiming.follow(p.p.vec3, camera: c, top: SIMD3(up.x, up.y, up.z))
     }
     private func flush() { guard linked else { pending = []; return }; if !pending.isEmpty { tell(.poses(pending)); pending = [] } }
 

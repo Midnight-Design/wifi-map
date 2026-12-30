@@ -47,20 +47,6 @@ struct HoldStill: View {
     }
 }
 
-/// How far the user is from where the scan began, and how far they may go.
-struct Strayed: View {
-    @ObservedObject var t: Tracker
-    private func length(_ m: Float) -> String { Locale.current.measurementSystem == .us ? "\(Int((m * 39.37).rounded())) in" : "\(Int((m * 100).rounded())) cm" }
-    var body: some View {
-        // Once it is saving, moving no longer matters.
-        if let d = t.strayed, t.state.holdStill?.hasPrefix("Saving") != true {
-            let far = d > PoseTrack.reach
-            Label(far ? "\(length(d)) from start. Step back." : "\(length(d)) from start. Limit \(length(PoseTrack.reach)).", systemImage: far ? "arrow.uturn.backward" : "scope")
-                .font(.headline).monospacedDigit().foregroundStyle(far ? .orange : .primary)
-        }
-    }
-}
-
 struct Scan: View {
     @ObservedObject var t: Tracker
     @State private var naming = false
@@ -74,6 +60,7 @@ struct Scan: View {
             // Apple's view swaps the camera for a finished model once a room ends, which
             // leaves nothing to walk by, so our own camera view covers it.
             LiveView(t: t, active: t.phase != .scanning && t.phase != .finishing).ignoresSafeArea()
+            Target(t: t)
             VStack(spacing: 10) { panel }
                 .padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state, shown: t.together && t.phase == .between).padding(.horizontal, 16) }.warnings(t).padding()
         }
@@ -123,7 +110,7 @@ struct Scan: View {
             switch t.phase {
             case .scanning: scanning
             case .finishing: finishing
-            case .between: if holding { HoldStill(s: t.state); Strayed(t: t) } else { between }
+            case .between: if holding { HoldStill(s: t.state) } else { between }
             case let .failed(why): failed(why)
             case .finding:
                 Text(t.rooms.isEmpty ? "Look around slowly to start again" : "Go back to a room you already scanned and look around slowly").font(.headline).multilineTextAlignment(.center)
