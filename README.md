@@ -90,7 +90,9 @@ The reasons behind the design are in [the design notes](docs/superpowers/specs/2
 - `Local.xcconfig` holds your signing team and app ID. It is created for you and ignored by git.
 - To bump the release version, change `MARKETING_VERSION` in `project.yml`. The build number and commit fill
   themselves in. Both show at the bottom of the phone's first screen and under **More** on the Mac.
-- The 3D view uses [three.js](Viewer/vendor/LICENSE) (MIT).
+- The 3D view uses [three.js](Viewer/vendor/LICENSE) (MIT), r188. This version comes without minified files, so each copy in
+  `Viewer/vendor` was made from the official one with
+  `npx esbuild@0.25.0 FILE --minify --legal-comments=inline --outfile=Viewer/vendor/FILE`.
 
 ## License
 
