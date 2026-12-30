@@ -7,6 +7,14 @@ struct Home: View {
     @ObservedObject var walk: Walk
     @AppStorage("guideSeen") private var guideSeen = false
     @State private var confirm = false
+    @AppStorage("signalReady") private var signalReady = false
+    @AppStorage("signalOn") private var signalOn = true
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.openURL) private var openURL
+    /// What to do once the shortcut has started and this app is in front again. The camera must
+    /// not be on during that hop, or the phone would lose its place.
+    @State private var pending: (() -> Void)?
+    @State private var left = false
     @State private var sheet: Sheet?
     @State private var next: Sheet?
     enum Sheet: Identifiable, Hashable { case map(UUID?), walks, signal, guide; var id: Self { self } }
@@ -29,6 +37,10 @@ struct Home: View {
             }.padding(24)
         }
         .onAppear { if !guideSeen { sheet = .guide } }
+        .onChange(of: scene) { _, now in
+            guard pending != nil else { return }
+            if now == .background { left = true } else if now == .active, left { resume() }
+        }
         .fullScreenCover(item: $sheet, onDismiss: { if let n = next { next = nil; sheet = n } }) { s in
             switch s {
             case let .map(id): MapScreen(walk: walk, id: id)
@@ -38,10 +50,20 @@ struct Home: View {
             }
         }
         .confirmationDialog(t.house == nil ? "Start over? The rooms of the unfinished scan are thrown away." : "Replace the current house? Earlier walks are kept but only show with the house they were made in.", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Scan house and Wi-Fi together", role: .destructive) { t.beginTogether() }
-            Button("Scan the house only", role: .destructive) { t.beginScan() }
+            Button("Scan house and Wi-Fi together", role: .destructive) { withSignal { t.beginTogether() } }
+            Button("Scan the house only", role: .destructive) { withSignal { t.beginScan() } }
         }
     }
+
+    private func withSignal(_ go: @escaping () -> Void) {
+        guard pending == nil else { return }
+        guard t.solo, signalReady, signalOn, !PhoneRadio.shared.live else { return go() }
+        pending = go; left = false; PhoneRadio.shared.keepAlive()
+        openURL(PhoneRadio.start) { if !$0 { resume() } }
+        // In case the hop never happens.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !left { resume() } }
+    }
+    private func resume() { guard let go = pending else { return }; pending = nil; go() }
 
     private var status: some View {
         Label {
@@ -55,16 +77,16 @@ struct Home: View {
         if t.house == nil, !t.unfinished { Text((t.solo ? "" : "Hold the phone in one hand and the open laptop in the other. ") + "Scan one room at a time, on every floor, in one go.").foregroundStyle(.secondary) }
         if t.unfinished {
             Text("A scan was cut short. Its finished rooms are saved.").foregroundStyle(.secondary)
-            Big("Continue the scan") { t.continueScan(wifi: true) }
+            Big("Continue the scan") { withSignal { t.continueScan(wifi: true) } }
         }
         if t.house != nil {
-            if !t.unfinished { Big("Walk") { t.beginWalk() }; Button("Add more rooms") { t.continueScan(wifi: true) }.frame(maxWidth: .infinity) }
+            if !t.unfinished { Big("Walk") { withSignal { t.beginWalk() } }; Button("Add more rooms") { withSignal { t.continueScan(wifi: true) } }.frame(maxWidth: .infinity) }
             Button("Scan house again") { confirm = true }.frame(maxWidth: .infinity)
         } else if t.unfinished {
             Button("Start over") { confirm = true }.frame(maxWidth: .infinity)
         } else {
-            Big("Scan house and Wi-Fi together") { t.beginTogether() }
-            Button("Scan the house only") { t.beginScan() }.frame(maxWidth: .infinity)
+            Big("Scan house and Wi-Fi together") { withSignal { t.beginTogether() } }
+            Button("Scan the house only") { withSignal { t.beginScan() } }.frame(maxWidth: .infinity)
         }
     }
     private var options: some View {
@@ -74,7 +96,8 @@ struct Home: View {
             if PhoneRadio.hasSix, walk.target != nil { Text("5 and 6 GHz share some channel numbers. On those, the app trusts this choice, so make sure you joined the right name.").font(.callout).foregroundStyle(.secondary) }
             Toggle("Speed tests", isOn: Binding(get: { walk.speed != .off }, set: { walk.speed = $0 ? .internet : .off }))
             if walk.speed != .off { Text("Downloads up to 100 MB at each stop, over Wi-Fi only.").font(.callout).foregroundStyle(.secondary) }
-            Button("Set up signal strength") { sheet = .signal }
+            if signalReady { Toggle("Record signal strength", isOn: $signalOn) }
+            Button(signalReady ? "Signal strength setup" : "Set up signal strength") { sheet = .signal }
             Divider()
         }
     }
@@ -88,28 +111,62 @@ struct SignalSetup: View {
     @ObservedObject var walk: Walk
     let close: () -> Void
     @Environment(\.openURL) private var openURL
-    private let steps = [
-        "In Shortcuts, make a new shortcut and name it Wi-Fi signal.",
-        "Add Repeat and set it to 5000 times. Put the next four actions inside it.",
+    @State private var adding = false
+    /// Made and signed by `make phone`. Missing when that Mac could not sign it.
+    private let file = Bundle.main.url(forResource: "WiFi Map signal", withExtension: "shortcut", subdirectory: "Shortcut")
+    private let quick = [
+        "Tap Add the shortcut, choose Shortcuts, then tap Add Shortcut.",
+        "Come back here and tap Start it. Allow what it asks, once.",
+    ]
+    private let byHand = [
+        "In Shortcuts, make a new shortcut and name it WiFi Map signal.",
+        "Add Open App and choose WiFi Map. Then add Repeat, set it to 100000 times, and put the next four actions inside it.",
         "Add Get Network Details three times. Set them to RSSI, Channel Number and BSSID.",
         "Add Record Wi-Fi Reading from WiFi Map. Fill RSSI, Channel Number and BSSID with those three results.",
-        "Add the shortcut to Control Center or the Action button. Start a walk here first, then run it from there so this app stays open.",
+        "Come back here and tap Start it. Allow what it asks, once.",
     ]
+    @AppStorage("signalReady") private var ready = false
+    @AppStorage("signalOn") private var on = true
+    @State private var started = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack { Text("Signal strength").font(.title2.bold()); Spacer(); Button("Done", action: close) }.padding(20)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("iOS does not let apps read signal strength, but it lets Shortcuts. This shortcut passes it along while you walk. You make it once.").foregroundStyle(.secondary)
-                    ForEach(Array(steps.enumerated()), id: \.offset) { i, s in HStack(alignment: .top, spacing: 12) { Text("\(i + 1)").font(.headline).monospacedDigit().foregroundStyle(.tint); Text(s) } }
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        let l = PhoneRadio.shared.last, live = l.map { ProcessInfo.processInfo.systemUptime - $0.t < 5 } ?? false
-                        Label(live ? "Working: \(l!.rssi) dBm" : "Run the shortcut now to test it. The reading shows here.", systemImage: live ? "checkmark.circle.fill" : "circle.dotted").font(.headline).foregroundStyle(live ? .green : .secondary)
+                    Text("iOS does not let apps read signal strength, but it lets Shortcuts. This shortcut passes it along while you walk. You set it up once.").foregroundStyle(.secondary)
+                    if file != nil {
+                        steps(quick)
+                        Button { adding = true } label: { Text("Add the shortcut").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6) }.buttonStyle(.borderedProminent)
+                    } else {
+                        steps(byHand)
+                        Button("Open Shortcuts") { openURL(URL(string: "shortcuts://create-shortcut")!) }.buttonStyle(.borderedProminent)
                     }
-                    Text("It stops by itself about two minutes after a walk ends.").font(.callout).foregroundStyle(.secondary)
-                    Button("Open Shortcuts") { openURL(URL(string: "shortcuts://create-shortcut")!) }.buttonStyle(.borderedProminent)
-                }.padding(.horizontal, 20)
+                    Button { started = true; on = true; PhoneRadio.shared.keepAlive(600); openURL(PhoneRadio.start) } label: { Text("Start it").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6) }.buttonStyle(.bordered)
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let live = PhoneRadio.shared.live
+                        Label(live ? "Working: \(PhoneRadio.shared.last!.rssi) dBm" : "When it runs, the reading shows here.", systemImage: live ? "checkmark.circle.fill" : "circle.dotted").font(.headline).foregroundStyle(live ? .green : .secondary)
+                    }
+                    Text(ready ? "All set. The app starts it before each walk. Shortcuts shows for a moment, then this app comes back." : "Once it works, the app starts it before each walk by itself.").font(.callout).foregroundStyle(.secondary)
+                    if file != nil { DisclosureGroup("Make it by hand instead") { steps(byHand).padding(.top, 12) } }
+                }.padding(.horizontal, 20).padding(.bottom, 24)
             }
-        }.onAppear { PhoneRadio.shared.keepAlive(600) }
+        }
+        .sheet(isPresented: $adding) { if let file { ShareFile(file: file).presentationDetents([.medium, .large]) } }
+        .onAppear { PhoneRadio.shared.keepAlive(600) }
+        // Only once our own Start worked is it safe to start it unasked.
+        .onDisappear { if started, PhoneRadio.shared.live { ready = true } }
+        .task { while !ready, !Task.isCancelled { if started, PhoneRadio.shared.live { ready = true }; try? await Task.sleep(for: .seconds(1)) } }
     }
+    private func steps(_ list: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(list.enumerated()), id: \.offset) { i, s in HStack(alignment: .top, spacing: 12) { Text("\(i + 1)").font(.headline).monospacedDigit().foregroundStyle(.tint); Text(s) } }
+        }
+    }
+}
+
+/// iOS adds a shortcut only when the user confirms it in the Shortcuts app, and this is the way to hand it one.
+struct ShareFile: UIViewControllerRepresentable {
+    let file: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [file], applicationActivities: nil) }
+    func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
 }

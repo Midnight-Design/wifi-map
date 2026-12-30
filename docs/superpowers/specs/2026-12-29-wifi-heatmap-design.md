@@ -14,7 +14,7 @@ then use it to decide where to add access points (APs).
 | One pass by default: scan rooms and record Wi-Fi together, phone in one hand, laptop in the other | One trip instead of two. The laptop sits up to an arm's length from the phone, which is finer than the map can show anyway. Later walks reuse the house. |
 | Phone and laptop carried together | iOS gives apps no signal strength and no list of nearby networks, on any model; the Mac cannot track position. |
 | The phone can also record alone (`Shared/Walk.swift` runs on both) | Lag, dropouts and speed need no Mac. The device is chosen when a walk starts and never changes partway, or one walk would be split across two clocks. |
-| Signal on the phone alone comes through a shortcut the user makes | Get Network Details in Shortcuts is the only route open to an app without Apple's private approval. The app never asks for the Wi-Fi entitlement, so a free Apple Account can sign it. |
+| Signal on the phone alone comes through a shortcut the user adds | Get Network Details in Shortcuts is the only route open to an app without Apple's private approval. The app never asks for the Wi-Fi entitlement, so a free Apple Account can sign it. |
 | The user names the band they are walking | Apps cannot choose a band, and iOS reports channel numbers that 5 and 6 GHz share. A wrong guess would put readings on the wrong map, so unclear ones are not recorded. |
 | Roaming is worked out from the readings, not stored | Old walks get it too, and lag around each switch stays visible. |
 | Only the device that recorded a walk adds to it | Walks are copied both ways. If both could add, one side would have to lose readings. |

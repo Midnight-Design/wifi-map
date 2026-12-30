@@ -40,6 +40,8 @@ targets:
       - Phone
       - Shared
       - { path: Viewer, type: folder, buildPhase: resources }
+      # The signed signal shortcut, made by tools/make-shortcut.py.
+      - { path: build/Shortcut, type: folder, buildPhase: resources }
     dependencies: [{ package: SurveyKit }]
     settings:
       PRODUCT_NAME: WiFi Map

@@ -21,8 +21,11 @@ struct SignalLine: View {
 
 /// Channel numbers that 5 and 6 GHz share leave the band open until the user says.
 struct ClearBand: View {
+    /// The shortcut needs a few seconds to get going.
+    @State private var since = Date.now
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 2)) { _ in
+        TimelineView(.periodic(from: .now, by: 2)) { c in
+            if c.date.timeIntervalSince(since) > 10, UserDefaults.standard.bool(forKey: "signalReady"), PhoneRadio.enabled, !PhoneRadio.shared.live { Label("No signal readings right now. Lag and speed still record.", systemImage: "wifi.exclamationmark").font(.callout).multilineTextAlignment(.center) }
             if PhoneRadio.shared.unclear { Label("Two bands share this channel number, so signal is not recorded. Choose Band to walk on the first screen.", systemImage: "questionmark.circle").font(.callout).multilineTextAlignment(.center) }
         }
     }

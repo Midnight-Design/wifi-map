@@ -14,7 +14,7 @@ speed, interference from neighbors, and where devices switch between bands or ac
 | | iPhone + Mac | iPhone alone |
 |---|---|---|
 | Lag, dropouts, speed | Yes | Yes |
-| Signal on the band you are connected to | 4 readings a second | Through a shortcut you make once (experimental) |
+| Signal on the band you are connected to | 4 readings a second | Through a shortcut you add once (experimental) |
 | Signal on the other bands | At each stop | No |
 | Neighbors' networks and channel advice | Yes | No |
 | Roaming between bands and access points | Yes | With the shortcut |
@@ -68,8 +68,11 @@ point. The **Roaming** panel lists the signal before and after, and any lost pin
 
 ### Signal strength on the phone alone
 
-Open **Set up signal strength** in the app and follow its five steps. The shortcut reads the signal and
-hands it to the app while you walk. This is new, and how often it can read varies.
+Open **Set up signal strength** in the app and tap **Add the shortcut**, then **Start it**. From then on
+the app starts it before each walk: Shortcuts shows for a moment, then the app comes back. The shortcut reads
+the signal and hands it to the app. iOS does not let an app add a shortcut by itself, so that tap is yours.
+`make phone` makes and signs the shortcut, which needs a Mac signed in to iCloud. Without that, the app shows
+how to make it by hand. This is new, and how often it can read varies.
 
 ## Privacy
 
@@ -86,3 +89,7 @@ The reasons behind the design are in [the design notes](docs/superpowers/specs/2
   which is why stops need spacing.
 - `Local.xcconfig` holds your signing team and app ID. It is created for you and ignored by git.
 - The 3D view uses [three.js](Viewer/vendor/LICENSE) (MIT).
+
+## License
+
+[MIT](LICENSE). The viewer includes [three.js](https://threejs.org), also MIT.

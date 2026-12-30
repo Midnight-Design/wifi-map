@@ -11,6 +11,7 @@ check:
 	@command -v xcodegen >/dev/null || { echo "Run: brew install xcodegen"; exit 1; }
 	@python3 tools/setup.py
 project: check
+	@mkdir -p build/Shortcut
 	@xcodegen generate --quiet
 mac-build: project
 	$(X) -scheme WiFiMapMac -configuration Release -derivedDataPath build/dd-mac build
@@ -21,6 +22,7 @@ mac: mac-build
 DEST = generic/platform=iOS
 phone-build: project
 	@python3 tools/setup.py --phone
+	@python3 tools/make-shortcut.py
 	@$(X) -scheme WiFiMapPhone -configuration Release -destination '$(DEST)' -derivedDataPath build/dd-ios build
 # Building for the plugged-in phone lets Apple register it, which a new account needs.
 phone: check
