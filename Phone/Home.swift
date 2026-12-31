@@ -113,7 +113,7 @@ struct Home: View {
             HStack { Text("Band to walk"); Spacer(); BandPicker(walk: walk).labelsHidden() }
             if PhoneRadio.hasSix, walk.target != nil { Text("5 and 6 GHz share some channel numbers. On those, the app trusts this choice, so make sure you joined the right name.").font(.callout).foregroundStyle(.secondary) }
             Toggle("Speed tests", isOn: Binding(get: { walk.speed != .off }, set: { walk.speed = $0 ? .internet : .off }))
-            if walk.speed != .off { Text("Downloads up to 100 MB at each stop, over Wi-Fi only.").font(.callout).foregroundStyle(.secondary) }
+            if walk.speed != .off { Text("Downloads up to about 150 MB at each stop, over Wi-Fi only.").font(.callout).foregroundStyle(.secondary) }
             if autoStart != .unknown { Toggle("Record signal strength", isOn: $signalOn) }
             if autoStart == .works || autoStart == .worthTrying || !signalOn { Button("Signal strength setup") { sheet = .signal } }
             Divider()
