@@ -16,8 +16,6 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     @Published var mac = false
     /// Recording on this phone alone. Fixed for as long as a scan or walk is open.
     @Published var solo = true { didSet { if solo != oldValue { state = WalkState(); loop.onChange?(solo) } } }
-    /// This phone has walks of its own to show.
-    @Published var hasMap = false
     @Published var state = WalkState()
     @Published var house: House?
     @Published var rooms: [ScannedRoom] = [] { didSet { outline() } }
@@ -51,6 +49,18 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     private(set) var roomStart = 0.0
     private var scanTime = 0.0, roomTime = 0.0, lastTick = 0.0, lastDark = -99.0, lastDraft = 0.0, steady = 0.0
     private var lastMap: ARWorldMap?, mustFind = false
+    /// A room the phone can be asked to look for, and its floor for the plan.
+    struct Place: Identifiable, Equatable { let id: UUID; var name: String; var floors: [FloorShape] }
+    /// Rooms with a saved view, in the house being walked or scanned.
+    @Published private(set) var places: [Place] = []
+    /// Waiting for the user to say which room they are in, before a walk.
+    @Published var choosing = false
+    /// The room being looked for, and for how long since the user last chose.
+    @Published private(set) var looking: UUID?
+    @Published private(set) var lookingFor = 0
+    private var search = ViewSearch(first: nil, others: []), tryStart = 0.0, searchStart = 0.0, normalSince: Double?
+    /// How much of each room its saved view holds.
+    @Published private(set) var views = RoomViews()
     private var seen: (t: Double, m: simd_float4x4)?, lastFrame = 0.0, lastSave = 0.0
     private var resume: (saved: SavedScan?, map: ARWorldMap, id: UUID)?
     private var before: SavedScan?, beforeMap: Data?, base: House?, oldRooms = 0
@@ -108,6 +118,20 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     private let dir = URL.applicationSupportDirectory
     /// Named after its house, so no house can ever be paired with the map of another.
     private func mapFile(_ house: UUID) -> URL { dir.appending(path: "\(house).map") }
+    /// What only this phone needs of a house: its rooms, the views it is recognised by, and its markers.
+    private func folder(_ house: UUID) -> URL { dir.appending(path: "maps/\(house)") }
+    private func viewFile(_ id: UUID, _ house: UUID) -> URL { folder(house).appending(path: "\(id).map") }
+    private func readViews(_ house: UUID) -> RoomViews { read("maps/\(house)/views.json") ?? RoomViews() }
+    private func rooms(of house: UUID) -> SavedScan? {
+        if let s: SavedScan = read("rooms.json"), s.done, s.house == house { return s }
+        return read("maps/\(house)/rooms.json")
+    }
+    /// `rooms.json` holds the scan worked on last. Another scan is about to take its place, so gives a finished one its own copy.
+    @discardableResult private func archive() -> Bool {
+        guard let s: SavedScan = read("rooms.json"), s.done else { return true }
+        try? FileManager.default.createDirectory(at: folder(s.house), withIntermediateDirectories: true)
+        return write(s, "maps/\(s.house)/rooms.json")
+    }
     /// The map of a scan in progress, kept apart from the finished house.
     private var draftMap: URL { dir.appending(path: "draft.map") }
 
@@ -117,8 +141,9 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         house = read("house.json")
         // Where the map was kept before it was named after its house.
         if let house { try? FileManager.default.moveItem(at: dir.appending(path: "world.map"), to: mapFile(house.id)) }
-        markers = read("markers.json") ?? [:]
-        unfinished = (read("rooms.json") as SavedScan?).map { !$0.done } ?? false
+        let last: SavedScan? = read("rooms.json")
+        unfinished = last.map { !$0.done } ?? false
+        moveIn(last)
         session.delegate = self
         link.onChange = { [weak self] up in
             guard let self else { return }
@@ -133,7 +158,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             if case let .ping(id) = m { return link.send(.pong(id: id, phone: now)) }
             // Walks from the Mac are welcome at any time. Everything else would disturb one in progress here.
             switch m {
-            case let .walk(s): if (try? recorder.library.merge(s)) == true { look(); recorder.onSaved?(nil) }
+            case let .walk(s): if (try? recorder.library.merge(s)) == true { recorder.onSaved?(nil) }
             case let .names(h, n): if recorder.library.names(h) == nil, (try? recorder.library.save(names: n, house: h)) != nil { recorder.onSaved?(nil) }
             default: if !solo { receive(m) }
             }
@@ -141,7 +166,6 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         loop.onReply = { [weak self] m in guard let self, solo else { return }; receive(m) }
         recorder.onTarget = { PhoneRadio.shared.wanted = $0 }
         loop.onChange?(true); if let house { loop.deliver(.house(house)) }
-        look()
         link.start()
     }
 
@@ -150,15 +174,72 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     private func greet() {
         link.send(.hello(device: UIDevice.current.model))
         guard let house else { return }
-        link.send(.house(house)); for w in recorder.library.walks(of: house) where w.id != recorder.recording && w.phone == true { link.send(.walk(w)) }
+        link.send(.house(house)); sendWalks(house)
+        for h in recorder.library.houses() where h.id != house.id { link.send(.saved(h)); sendWalks(h) }
     }
+    private func sendWalks(_ h: House) { for w in recorder.library.walks(of: h) where w.id != recorder.recording && w.phone == true { link.send(.walk(w)) } }
+
+    // MARK: saved scans
+
+    /// Older versions kept one house. Gives it its own folder, and removes folders of houses that are gone.
+    private func moveIn(_ last: SavedScan?) {
+        if let house {
+            try? FileManager.default.createDirectory(at: folder(house.id), withIntermediateDirectories: true)
+            archive()
+            try? FileManager.default.moveItem(at: dir.appending(path: "markers.json"), to: folder(house.id).appending(path: "markers.json"))
+            markers = read("maps/\(house.id)/markers.json") ?? [:]
+        }
+        // By file name only: a house that cannot be read right now must keep its maps.
+        guard let known = try? FileManager.default.contentsOfDirectory(atPath: dir.appending(path: "WiFiMap/houses").path) else { return }
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir.appending(path: "maps"), includingPropertiesForKeys: nil)) ?? [] {
+            guard let id = UUID(uuidString: f.lastPathComponent), id != house?.id, !(last?.house == id && last?.done == false),
+                  !known.contains("\(id).json") else { continue }
+            try? FileManager.default.removeItem(at: f); try? FileManager.default.removeItem(at: mapFile(id))
+        }
+    }
+    private var idle: Bool {
+        if state.walking { message = "A walk is being recorded. End it first."; return false }
+        return mode == .home && !waiting && !closing
+    }
+    /// Makes another saved scan the one that is shown and walked. Returns whether it is open now.
+    @discardableResult func open(_ h: House) -> Bool {
+        if h.id == house?.id { return true }
+        guard idle else { return false }
+        // The library gets a new house a moment after the scan ends, and may have had no space for it.
+        if let house, (try? recorder.library.save(house)) == nil { message = "The current scan could not be saved. Free up space, then try again."; return false }
+        guard archive(), write(h, "house.json") else { message = "That scan could not be opened. Free up space, then try again."; return false }
+        house = h; markers = read("maps/\(h.id)/markers.json") ?? [:]; message = nil
+        loop.deliver(.house(h)); if mac { link.send(.house(h)); sendWalks(h) }
+        return true
+    }
+    func name(_ h: House, as name: String) {
+        var h = h; h.name = name.isEmpty ? nil : name
+        guard (try? recorder.library.save(h)) != nil else { message = "The name could not be saved."; return }
+        if h.id == house?.id { write(h, "house.json"); house = h; loop.deliver(.house(h)); if mac { link.send(.house(h)) } }
+        else { if mac { link.send(.saved(h)) }; recorder.refresh() }
+    }
+    func delete(_ h: House) {
+        guard idle, recorder.recording == nil else { return }
+        recorder.delete(h)
+        // Still there, so the error is on screen and the maps are still needed.
+        guard recorder.library.house(h.id) == nil else { return }
+        try? FileManager.default.removeItem(at: folder(h.id)); try? FileManager.default.removeItem(at: mapFile(h.id))
+        // Rooms that were being added to it go too. An unfinished scan of its own stays.
+        if let s: SavedScan = read("rooms.json"), s.house == h.id {
+            try? FileManager.default.removeItem(at: scanFile)
+            if !s.done { mapTake += 1; mapQueue.sync { try? FileManager.default.removeItem(at: draftMap) }; unfinished = false }
+        }
+        guard h.id == house?.id else { return }
+        house = nil; markers = [:]; try? FileManager.default.removeItem(at: dir.appending(path: "house.json"))
+        if let n = recorder.house { open(n) }
+    }
+
     /// Uses the Mac when there is one. Never changes partway, or one walk would be split across two devices.
     private func settle() { 
         guard mode == .home, !waiting, !owed.contains(where: \.solo), solo == mac else { return }
         solo = !mac
         if solo { if let house { loop.deliver(.house(house)) } } else { link.send(.alone(false)); greet() }
     }
-    func look() { hasMap = house.map { !recorder.library.walks(of: $0).isEmpty } ?? false }
     private func listen() { if solo { PhoneRadio.shared.keepAlive(); routers.start { [weak self] in self?.recorder.ping($0) } } }
 
     private func read<T: Decodable>(_ n: String) -> T? { (try? Data(contentsOf: dir.appending(path: n))).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
@@ -186,7 +267,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             if running != nil, mode == .home, let n = s.note, n.hasPrefix("Could not") { message = n }
             if solo || now - joined > 1 {
                 let left = owed.filter { $0.solo != solo || $0.session == running?.session }
-                if left.count < owed.count { if message?.hasPrefix("Could not") == true { message = nil }; owed = left; look(); settle() }
+                if left.count < owed.count { if message?.hasPrefix("Could not") == true { message = nil }; owed = left; settle() }
             }
         case let .spots(p): spots = p; for s in p where s.count == 3 { coverage?.visit(s.vec3) }
         case let .orb(p, rssi, _): orb(p.vec3, rssi)
@@ -209,7 +290,11 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         case steadying
         case resetting
     }
-    struct ScannedRoom: Codable { var room: CapturedRoom; var start: Double }
+    struct ScannedRoom: Codable {
+        var room: CapturedRoom; var start: Double
+        /// Ties a room to its saved view, since Apple's own id is not in the file as such. Nil in older files.
+        var id: UUID? = UUID()
+    }
     /// Written after every room, so a crash or a flat battery costs one room at most.
     struct SavedScan: Codable { var house: UUID; var rooms: [ScannedRoom]; var done: Bool }
 
@@ -220,9 +305,20 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         guard owed.contains(where: { $0.solo == solo }) else { return false }
         message = "Still saving the last scan. Try again in a few seconds."; return true
     }
-    func beginScan() { guard !closing else { return }; together = false; listen(); houseID = UUID(); openScan() }
+    /// A new scan takes over the working files, so the last one must be safe first.
+    private var blocked: Bool {
+        if closing { return true }
+        if !archive() { message = "The last scan could not be set aside. Free up space on the phone, then try again."; return true }
+        return false
+    }
+    func beginScan() {
+        // Its positions would land in that walk. With Wi-Fi, the recorder itself refuses, or goes on with an interrupted scan.
+        if state.walking { message = "A walk is being recorded. End it first."; return }
+        guard !blocked else { return }
+        together = false; listen(); houseID = UUID(); openScan()
+    }
     func beginTogether() {
-        guard !closing else { return }
+        guard !blocked else { return }
         listen(); houseID = UUID(); ask()
     }
     private func ask() {
@@ -246,7 +342,10 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         if let before { store(before) } else { try? FileManager.default.removeItem(at: scanFile) }
         // Behind any write still running, so the cancelled scan's map cannot land last.
         mapTake += 1
-        mapQueue.sync { if let beforeMap { try? beforeMap.write(to: draftMap, options: .atomic) } else { try? FileManager.default.removeItem(at: draftMap) } }
+        mapQueue.sync {
+            if let beforeMap { try? beforeMap.write(to: draftMap, options: .atomic) } else { try? FileManager.default.removeItem(at: draftMap) }
+            if let s = before?.house == houseID ? before : rooms(of: houseID) { keepViews(of: s.rooms, houseID) } else if base == nil { try? FileManager.default.removeItem(at: folder(houseID)) } else { keepViews(of: [], houseID) }
+        }
         unfinished = before.map { !$0.done } ?? false
         endScan(); goHome()
     }
@@ -256,11 +355,13 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Picks up a saved or interrupted house. The phone must first recognise a finished room.
     func continueScan(wifi: Bool) {
-        guard !closing else { return }
+        guard !blocked else { return }
         var s: SavedScan? = read("rooms.json")
+        // Rooms are added to the scan that is open, which need not be the last one made.
+        if s?.done != false { s = house.flatMap { rooms(of: $0.id) } }
         // An unfinished scan has its own map, unless it only just began adding to the finished house.
         let own = s?.done == false ? try? Data(contentsOf: draftMap) : nil
-        let data = own ?? (s?.done == false && s?.house != house?.id ? nil : house.flatMap { try? Data(contentsOf: mapFile($0.id)) })
+        let data = own ?? (s?.house ?? house?.id).flatMap { try? Data(contentsOf: mapFile($0)) }
         guard let map = data.flatMap({ try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: $0) }) else {
             message = "The phone has nothing saved to recognise this house by, so rooms cannot be added. Scan it again."; return
         }
@@ -272,22 +373,22 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
 
     private func openScan() {
         mapTake += 1
-        rooms = []; base = nil; replacing = nil; overlapping = nil; saveProblem = nil; checkpoint = nil; message = nil; aligned = false; fix = matrix_identity_float4x4
+        rooms = []; base = nil; places = []; views = RoomViews(); replacing = nil; overlapping = nil; saveProblem = nil; checkpoint = nil; message = nil; aligned = false; fix = matrix_identity_float4x4
         lastMap = nil; mustFind = false; jumped = false; seen = nil; oldRooms = 0; scanPaused = false; scanTime = 0; scanSeconds = 0; spots = []; walked = []; signal = false; mode = .scan
         // Rooms and maps are saved as they are made, so keep what was there in case of Cancel.
         before = read("rooms.json"); beforeMap = mapQueue.sync { try? Data(contentsOf: draftMap) }
         if let r = resume {
             resume = nil; lastMap = r.map
             // Without the original rooms, keep the finished house as it is and add beside it.
-            if let s = r.saved, s.house == r.id { rooms = s.rooms } else { base = house }
-            oldRooms = rooms.count; coverRooms(); mustFind = true; startClock(); sendDraft(); find()
+            if let s = r.saved, s.house == r.id { rooms = s.rooms.map { r in var r = r; r.id = r.id ?? UUID(); return r } } else { base = house }
+            oldRooms = rooms.count; views = readViews(r.id); coverRooms(); mustFind = true; startClock(); sendDraft(); find()
         } else { try? FileManager.default.removeItem(at: scanFile); try? FileManager.default.removeItem(at: draftMap); session.restart(ARWorldTrackingConfiguration()); startRoom(); startClock() }
     }
     /// Alone, a stop is only a speed test.
     var canScan: Bool { !solo || recorder.speed != .off }
     /// Rooms from an earlier sitting stay: their Wi-Fi readings can no longer be told apart.
     var canGoBack: Bool { rooms.count > oldRooms }
-    private func endScan() { together = false; clock?.invalidate(); clock = nil; liveWalls = []; setLight(false) }
+    private func endScan() { together = false; choosing = false; clock?.invalidate(); clock = nil; liveWalls = []; setLight(false) }
 
     private func startRoom() {
         roomStart = now; roomTime = 0; roomSeconds = 0; liveWalls = []; found = ""; mustFind = false; jumped = false; saveProblem = nil; message = nil; phase = .scanning
@@ -313,6 +414,24 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         }
         here = nil; coverRooms()
     }
+    /// Rooms of this scan that have a view of their own.
+    private func scanPlaces() -> [Place] {
+        rooms.enumerated().compactMap { i, r in r.id.flatMap { views.rooms[$0] == nil ? nil : Place(id: $0, name: roomNames[i], floors: floors[i]) } }
+    }
+    /// The rooms of a finished house, with the names typed on the map.
+    private func walkPlaces(_ h: House) -> [Place] {
+        guard let s = rooms(of: h.id) else { return [] }
+        let typed = recorder.library.names(h.id) ?? []
+        let named = s.rooms.map { r in
+            let p = HouseBuilder.plain([r.room], id: h.id), l = p.rooms.first
+            let own = typed.first { n in n.p.count == 3 && (l.map { simd_distance($0.p.vec3, n.p.vec3) < 0.5 } ?? Placement.isIn(p.floors, n.p.vec3)) }
+            return Place(id: r.id ?? UUID(), name: own?.name ?? l?.name ?? "Room", floors: p.floors)
+        }
+        var used: [String: Int] = [:]
+        return named.map { p in var p = p; used[p.name, default: 0] += 1; if let n = used[p.name], n > 1 { p.name += " \(n)" }; return p }.filter { views.rooms[$0.id] != nil }
+    }
+    /// Whether this room will be hard to recognise later, so the user can fix it while still in it.
+    func isThin(_ i: Int) -> Bool { rooms.indices.contains(i) && (rooms[i].id.flatMap({ views.rooms[$0] })?.points ?? 0) < RoomViews.enough }
     /// Only the rooms of this sitting: where the user went in an earlier one is no longer known.
     private func coverRooms() {
         let r = rooms.dropFirst(oldRooms); cover(mode == .scan && !r.isEmpty ? HouseBuilder.plain(r.map(\.room), id: houseID) : nil)
@@ -374,7 +493,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     }
     private func accept(_ r: CapturedRoom) {
         mustFind = false
-        if let i = replacing, rooms.indices.contains(i) { rooms[i].room = r } else { rooms.append(ScannedRoom(room: r, start: roomStart)) }
+        if let i = replacing, rooms.indices.contains(i) { rooms[i].room = r; rooms[i].id = UUID() } else { rooms.append(ScannedRoom(room: r, start: roomStart)) }
         replacing = nil; liveWalls = []; phase = .between
         store(SavedScan(house: houseID, rooms: rooms, done: false)); unfinished = true
         saveMap(); sendDraft()
@@ -424,22 +543,86 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         return false
     }
     private func find() {
-        let c = ARWorldTrackingConfiguration(); c.initialWorldMap = rooms.isEmpty && base == nil ? nil : lastMap
         if !(rooms.isEmpty && base == nil), lastMap == nil { return fail("The phone cannot match this to the rooms already scanned. Finish the house with what you have, or cancel and start again.") }
-        steady = 0; seen = nil; replacing = nil; phase = .finding
+        replacing = nil; phase = .finding; places = scanPlaces(); lookFor(nil)
+    }
+
+    // MARK: finding the place
+
+    /// Looks for this room first, or for the whole house as last saved, and for the other rooms in between.
+    func lookFor(_ room: UUID?) {
+        choosing = false; byMarkers = false; aligned = false; placed = false
+        let whole = mode == .scan || house.map { FileManager.default.fileExists(atPath: mapFile($0.id).path) } == true
+        // Rooms often share a map, and starting over with the same one only loses time.
+        let file = { [views] (r: UUID?) in r.flatMap { views.rooms[$0]?.file } }
+        let first = room ?? (whole ? nil : places.first?.id)
+        var used: Set<UUID> = file(first).map { [$0] } ?? []
+        var others: [UUID?] = places.map(\.id).filter { file($0).map { used.insert($0).inserted } ?? false }
+        // With one map for everything, the whole house was saved from the same place.
+        if whole, used.count > 1 || first == nil { others.append(nil) }
+        search = ViewSearch(first: first, others: others)
+        searchStart = now; lookingFor = 0; tryView()
+    }
+    private func tryView() {
+        steady = 0; normalSince = nil; seen = nil; looking = search.current
+        let c = ARWorldTrackingConfiguration()
+        if mode == .walk { c.detectionImages = pictures; c.maximumNumberOfTrackedImages = 1; fix = matrix_identity_float4x4; lastMarker = [:] }
+        c.initialWorldMap = mode == .scan && rooms.isEmpty && base == nil ? nil : loadView()
         session.restart(c)
+        // After loading, which takes a moment: camera frames from before must not count as found.
+        tryStart = now
+    }
+    private func loadView() -> ARWorldMap? {
+        let id = mode == .scan ? houseID : house?.id
+        if let r = looking, let id, let v = views.rooms[r], let m = Self.map(viewFile(v.file, id)) { return m }
+        return mode == .scan ? lastMap : id.flatMap { Self.map(mapFile($0)) }
+    }
+    private static func map(_ f: URL) -> ARWorldMap? { (try? Data(contentsOf: f)).flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: $0) } }
+    /// Called with every camera frame until the place is found.
+    private func keepLooking() {
+        let s = Int(now - searchStart); if s != lookingFor { lookingFor = s }
+        guard let p = search.patience, now - tryStart > p else { return }
+        search.next(); tryView()
+    }
+
+    /// Runs on `mapQueue`. Keeps this map for every room it shows better than the maps before it.
+    nonisolated private func offer(_ d: Data, _ points: [SIMD3<Float>], _ floors: [UUID: [FloorShape]], in folder: URL) -> RoomViews? {
+        let list = folder.appending(path: "views.json"), id = UUID()
+        var v = (try? Data(contentsOf: list)).flatMap { try? JSONDecoder().decode(RoomViews.self, from: $0) } ?? RoomViews()
+        let old = v.files
+        guard v.offer(id, points: floors.mapValues { RoomViews.count(points, in: $0) }) else { return nil }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The map first and the list second, so the list never names a file that is not there.
+        guard (try? d.write(to: folder.appending(path: "\(id).map"), options: .atomic)) != nil, let l = try? JSONEncoder().encode(v), (try? l.write(to: list, options: .atomic)) != nil else {
+            try? FileManager.default.removeItem(at: folder.appending(path: "\(id).map")); return nil
+        }
+        for f in old.subtracting(v.files) { try? FileManager.default.removeItem(at: folder.appending(path: "\(f).map")) }
+        return v
+    }
+    /// Drops the views of rooms that are not in this list.
+    private func keepViews(of list: [ScannedRoom], _ house: UUID) {
+        var v = readViews(house); let old = v
+        v.keep(only: Set(list.compactMap(\.id)))
+        guard v != old, write(v, "maps/\(house)/views.json") else { return }
+        for f in old.files.subtracting(v.files) { try? FileManager.default.removeItem(at: viewFile(f, house)) }
     }
     /// Only while the position is trusted: a map saved after a restart would teach the phone the wrong place.
     private func saveMap() {
         guard ready else { return }
         lastSave = now; let take = mapTake
+        let shapes = Dictionary(zip(rooms, floors).compactMap { r, f in r.id.map { ($0, f) } }) { $1 }, place = folder(houseID)
         session.getCurrentWorldMap { [weak self] m, _ in
             guard let m else { return }
             DispatchQueue.main.async {
                 guard let self, self.mode == .scan, !self.mustFind, self.mapTake == take else { return }
                 self.lastMap = m
                 let file = self.draftMap
-                self.mapQueue.async { if let d = try? NSKeyedArchiver.archivedData(withRootObject: m, requiringSecureCoding: true) { try? d.write(to: file, options: .atomic) } }
+                self.mapQueue.async {
+                    guard let d = try? NSKeyedArchiver.archivedData(withRootObject: m, requiringSecureCoding: true) else { return }
+                    try? d.write(to: file, options: .atomic)
+                    guard let v = self.offer(d, m.rawFeaturePoints.points, shapes, in: place) else { return }
+                    DispatchQueue.main.async { if self.mode == .scan, self.mapTake == take { self.views = v } }
+                }
             }
         }
     }
@@ -490,11 +673,13 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         var normal = false; if case .normal = f.camera.trackingState { normal = true }
         let h = Self.hint(f.camera.trackingState); if hint != h { hint = h }
         if phase == .finding {
+            if choosing || f.timestamp <= tryStart { steady = 0; return }
             // A scanner that is still stopping reruns the session without the saved map, and
             // tracking then looks fine in the wrong place. Ask again until the map sticks.
-            if !(rooms.isEmpty && base == nil), (session.configuration as? ARWorldTrackingConfiguration)?.initialWorldMap == nil { return find() }
-            steady = normal ? steady + dt : 0
+            if !(rooms.isEmpty && base == nil), (session.configuration as? ARWorldTrackingConfiguration)?.initialWorldMap == nil { return tryView() }
+            steady = normal ? steady + min(dt, 0.3) : 0
             if steady > 1, rooms.isEmpty, base == nil { startRoom() }
+            else if steady == 0 { keepLooking() }
             else if steady > 1 { mustFind = false; jumped = false; seen = nil; phase = .between; message = "Found your place. Tap Next room when you are in it." }
         } else if phase == .steadying {
             steady = normal ? steady + dt : 0
@@ -538,30 +723,37 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         busy = list.count == 1 ? "Building the house" : "Step 1 of 3: joining \(list.count) rooms and lining up shared walls"
         let r = await HouseBuilder.build(list, id: houseID, base: base)
         busy = "Step 2 of 3: saving what the phone needs to find its place next time"
+        // Adding rooms must not lose the name.
+        var house = r.house; house.name = recorder.library.house(houseID)?.name
         var map: ARWorldMap?
         if good { map = await withCheckedContinuation { k in session.getCurrentWorldMap { m, _ in k.resume(returning: m) } } }
         map = map ?? lastMap
         mapTake += 1
         busy = solo ? "Step 3 of 3: saving the house" : "Step 3 of 3: sending the house to the Mac"
         // Everything that needs space comes before the house itself, so a full disk leaves the old house in place.
+        if let old = self.house, old.id != houseID { try? recorder.library.save(old) }
+        let shapes = Dictionary(zip(rooms, floors).compactMap { r, f in r.id.map { ($0, f) } }) { $1 }
         let kept: Bool = mapQueue.sync {
             let done = dir.appending(path: "rooms.done"), file = mapFile(houseID)
             defer { try? FileManager.default.removeItem(at: done) }
             guard write(SavedScan(house: houseID, rooms: rooms, done: true), "rooms.done") else { return false }
             if let map {
                 guard let d = try? NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true), (try? d.write(to: file, options: .atomic)) != nil else { return false }
+                _ = offer(d, map.rawFeaturePoints.points, shapes, in: folder(houseID))
             }
-            return write(r.house, "house.json") && rename(done.path, scanFile.path) == 0
+            guard write(house, "house.json"), rename(done.path, scanFile.path) == 0 else { return false }
+            // Only once the new house is safe. Until then Cancel must find everything as it was.
+            archive(); keepViews(of: rooms, houseID)
+            return true
         }
         guard kept else {
             replacing = nil; overlapping = nil; liveWalls = []
             busy = nil; phase = was; saveProblem = "The house could not be saved. Free up space on the phone, then tap All done again. Your rooms are safe."; return
         }
         // Marker positions belonged to the old coordinate system.
-        markers = [:]; try? FileManager.default.removeItem(at: dir.appending(path: "markers.json"))
+        markers = [:]; try? FileManager.default.removeItem(at: folder(houseID).appending(path: "markers.json"))
         saveProblem = nil
-        if let old = house?.id, old != houseID { try? FileManager.default.removeItem(at: mapFile(old)) }
-        house = r.house; try? FileManager.default.removeItem(at: draftMap); unfinished = false; tell(.house(r.house)); if !solo { loop.deliver(.house(r.house)) }
+        self.house = house; try? FileManager.default.removeItem(at: draftMap); unfinished = false; tell(.house(house)); if !solo { loop.deliver(.house(house)) }
         busy = nil
         message = (r.merged ? "House saved." : "House saved. Apple could not merge the rooms, so shared walls may appear twice.")
             + (map == nil ? " Do your walk now: the phone could not save enough detail to find its place later." : "")
@@ -587,21 +779,25 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: walk
 
-    func beginWalk() { guard !closing else { return }; listen(); mode = .walk; scanPaused = false; if state.session == nil || state.session != covered { walked = []; spots = []; cover(nil) }; follow(state); UIApplication.shared.isIdleTimerDisabled = true; run(useMap: !aligned) }
+    func beginWalk() { guard !closing else { return }; listen(); mode = .walk; scanPaused = false; if state.session == nil || state.session != covered { walked = []; spots = []; cover(nil) }; follow(state); UIApplication.shared.isIdleTimerDisabled = true; findHouse() }
 
-    private func run(useMap: Bool) {
-        let c = ARWorldTrackingConfiguration()
-        c.detectionImages = pictures; c.maximumNumberOfTrackedImages = 1
-        if useMap {
-            fix = matrix_identity_float4x4; lastMarker = [:]
-            let map = house.flatMap { try? Data(contentsOf: mapFile($0.id)) }.flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: $0) }
-            c.initialWorldMap = map
-            session.restart(c)
-        } else { session.run(c) }
+    /// A walk right after a scan goes on where the camera is. Any other needs to know the room.
+    private func findHouse() {
+        if aligned { let c = ARWorldTrackingConfiguration(); c.detectionImages = pictures; c.maximumNumberOfTrackedImages = 1; looking = nil; return session.run(c) }
+        views = house.map { readViews($0.id) } ?? RoomViews(); places = house.map(walkPlaces) ?? []
+        if places.isEmpty { lookFor(nil) } else { hint = ""; chooseAgain() }
     }
+    /// Has not found its place since this walk opened, as opposed to losing track for a moment.
+    var lost: Bool { !aligned && !byMarkers && canWalk }
+    /// Whether this phone still has a view of the open house.
+    var canWalk: Bool { house.map { FileManager.default.fileExists(atPath: mapFile($0.id).path) } ?? false }
+    private var byMarkers = false
+    func chooseAgain() { session.pause(); placed = false; choosing = true }
+    /// Leaving a walk the Mac is recording would let it run on without positions.
+    func cancelChoosing() { if mode == .scan || state.walking { lookFor(nil) } else { goHome() } }
     /// When the saved view no longer matches, start fresh and wait for a marker.
     func useMarkers() {
-        aligned = false; fix = matrix_identity_float4x4; lastMarker = [:]
+        aligned = false; byMarkers = true; choosing = false; looking = nil; search = ViewSearch(first: nil, others: []); fix = matrix_identity_float4x4; lastMarker = [:]
         let c = ARWorldTrackingConfiguration(); c.detectionImages = pictures; c.maximumNumberOfTrackedImages = 1
         session.restart(c)
     }
@@ -610,10 +806,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     func goHome() {
         // The Mac still has to save this walk, so the cable matters even after leaving.
         cut = !mac && owesMac ? cut ?? UUID() : nil
-        mode = .home; session.pause(); aligned = false; placed = false; UIApplication.shared.isIdleTimerDisabled = false
+        mode = .home; session.pause(); aligned = false; choosing = false; looking = nil; places = []; placed = false; UIApplication.shared.isIdleTimerDisabled = false
         routers.stop(); recorder.ping(nil); settle()
-        // The recorder saves the walk a moment after it is told to end.
-        look(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.look() }
     }
 
     func markAccessPoint(_ name: String) {
@@ -650,13 +844,23 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         var h = Self.hint(st)
         if case .normal = st { normal = true } else { normal = false }
         guard mode == .walk else { if hint != h { hint = h }; return }
+        // Restarting is not instant, so frames from before it can still arrive.
+        if choosing || !aligned && t <= tryStart { return }
+        normalSince = normal ? normalSince ?? t : nil
+        let mapped = (session.configuration as? ARWorldTrackingConfiguration)?.initialWorldMap != nil
         // Normal tracking after loading a saved map means ARKit recognised the house.
-        if normal, !aligned, session.configuration.flatMap({ ($0 as? ARWorldTrackingConfiguration)?.initialWorldMap }) != nil { aligned = true }
-        let ok = normal && aligned
-        if normal, !aligned { h = markers.isEmpty ? "This house can no longer be recognised. Scan it again." : "Point at a printed marker" }
+        if !aligned, mapped, let n = normalSince, t - n > 0.5 { aligned = true; looking = nil }
+        let ok = normal && aligned && !elsewhere
+        if !aligned, !normal || !mapped { keepLooking() }
+        if normal, !aligned, !mapped, search.patience == nil { h = markers.isEmpty ? "This house can no longer be recognised. Scan it again." : "Point at a printed marker" }
+        if normal, aligned, elsewhere { h = "The Mac is not on this house scan. End any walk there, or update WiFi Map on the Mac." }
         if placed != ok { placed = ok }; if hint != h { hint = h }
         record(t, m, ok)
     }
+
+    /// The Mac would file this walk under another house, as an older Mac app can, which does not say which house it records.
+    /// Not judged while the cable is out or just back, because positions from then are still wanted.
+    private var elsewhere: Bool { !solo && mac && now - joined > 3 && state.house != house?.id }
 
     private func record(_ t: Double, _ m: simd_float4x4, _ ok: Bool) {
         guard t - lastPose >= 0.09 else { return }
@@ -690,7 +894,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
                 fix = aligned ? MarkerFix.shift(current: fix, known: known, seen: a.transform) : MarkerFix.full(known: known, seen: a.transform)
                 aligned = true; message = "Position corrected at \(n)."
             } else if aligned {
-                markers[n] = (fix * a.transform).flat; write(markers, "markers.json"); message = "Learned where \(n) is."
+                markers[n] = (fix * a.transform).flat; if let house { write(markers, "maps/\(house.id)/markers.json") }; message = "Learned where \(n) is."
             }
             markersSeen = markers.count
         }

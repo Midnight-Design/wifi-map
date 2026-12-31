@@ -8,7 +8,10 @@ public enum PhoneMessage: Codable, Sendable {
     /// Whether the phone is in the middle of recording without the Mac.
     case alone(Bool)
     case pong(id: Int, phone: Double)
+    /// The house open on the phone.
     case house(House)
+    /// Another house saved on the phone. The Mac keeps a copy but goes on showing the open one.
+    case saved(House)
     case poses([Pose])
     case accessPoint(AccessPoint)
     case command(Command)
@@ -89,6 +92,8 @@ public struct WalkState: Codable, Equatable, Sendable {
     public var offline: Bool?
     /// The recording in progress, so the phone never takes another walk for its own.
     public var session: UUID?
+    /// The house this recording belongs to, or the one the next walk would.
+    public var house: UUID?
     /// The session whose request this state answers, so the phone cannot mistake a routine update for a reply.
     public var answering: UUID?
     public init() {}

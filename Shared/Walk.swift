@@ -31,7 +31,10 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var connected = false
     /// The phone started recording by itself before it was plugged in, and finishes that first.
     @Published var phoneAlone = false
-    @Published var house: House?
+    /// The house scan that is open: shown on the map, and what new walks are added to.
+    @Published private(set) var house: House?
+    /// Every saved house scan, newest first.
+    @Published private(set) var houses: [House] = []
     @Published var state = WalkState()
     @Published var signal: LiveSample?
     @Published var namesAllowed = false
@@ -61,7 +64,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// Readings that were thrown away are still on the disk, because writing failed.
     private var leftover = false
     /// The house on the phone that is connected now.
-    private var phoneHouse: UUID?
+    private var phoneHouse: House?
     /// The house as scanned so far, shown live but not saved.
     private var draft: House?
     /// The walk as it was before rooms were added, to go back to if that is cancelled.
@@ -85,7 +88,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         speed = SpeedSource(rawValue: d.string(forKey: "speed") ?? "") ?? .internet
         server = d.string(forKey: "server") ?? ""
         super.init()
-        house = library.house()
+        house = library.house(); houses = library.houses()
         if testing { ownNames = ProcessInfo.processInfo.environment["WIFIMAP_NAMES"] ?? "Home"; speed = .off }
         #if os(macOS)
         place.delegate = self
@@ -178,9 +181,19 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         case let .alone(a): phoneAlone = a
         case let .pong(id, phone): if let s = pings.removeValue(forKey: id) { joiner.clock.add(sent: s, received: at, phone: phone) }
         case let .house(h):
-            draft = nil; phoneHouse = h.id; defer { share(h) }
+            phoneHouse = h; defer { share(h) }
+            // Another house is still being recorded here, and stays on the map until that ends.
+            if let s = survey, s.house != h.id {
+                do { try library.save(h); houses = library.houses() } catch { state.note = "Could not save \(h.title): \(error.localizedDescription)" }
+                return
+            }
+            draft = nil
             guard h != house else { return }
-            do { try library.save(h); house = library.house(); unsaved = nil; if survey == nil { saved() }; onSaved?(nil) } catch { unsaved = h; state.unsaved = true; state.note = "Could not save the house: \(error.localizedDescription)" }
+            do { try keep(h); unsaved = nil; if survey == nil { saved() }; onSaved?(nil) } catch { unsaved = h; state.unsaved = true; state.note = "Could not save the house: \(error.localizedDescription)" }
+        case let .saved(h):
+            guard !library.isDeleted(h.id) else { return }
+            if library.house(h.id) != h { do { try library.save(h); houses = library.houses(); if h.id == house?.id { house = h }; onSaved?(nil) } catch { state.note = "Could not save \(h.title): \(error.localizedDescription)" } }
+            share(h)
         case let .poses(p): joiner.track.add(p); if let l = p.last { tracking = l.ok; onPosition?(l.ok ? l.p : nil) }
         case let .draft(h): draft = h; onSaved?(nil)
         case let .discard(t, id, lost): if session == id { discard(since: t, lost: lost == true) }
@@ -217,6 +230,20 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
+    private func keep(_ h: House) throws { try library.save(h); try library.open(h.id); house = h; houses = library.houses() }
+    func refresh() { houses = library.houses(); onSaved?(nil) }
+    /// Shows another house scan. Not while recording, because the walk belongs to the open one.
+    func open(_ h: House) {
+        guard survey == nil, h.id != house?.id, let h = library.house(h.id) else { return }
+        do { try library.open(h.id); house = h; onSaved?(nil) } catch { state.note = "Could not open that scan: \(error.localizedDescription)" }
+    }
+    /// Removes a house scan and its walks from this device.
+    func delete(_ h: House) {
+        guard survey == nil else { return }
+        do { try library.delete(house: h.id) } catch { state.note = "Could not delete the scan: \(error.localizedDescription)" }
+        houses = library.houses(); house = library.house(); onSaved?(nil)
+    }
+
     // MARK: walk
 
     /// Puts the walk on disk back as it was before this recording. If that fails, the recording is kept.
@@ -231,16 +258,20 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         // The phone restarted partway through this house, so carry on with the same walk.
         let resumes = combined && newHouse != nil && survey?.house == newHouse
         // Left over from a scan of another house that the phone never finished.
-        let abandoned = combined && newHouse != nil && survey?.house != house?.id
+        let abandoned = combined && newHouse != nil && survey.map { library.house($0.house) == nil } ?? false
         guard survey == nil || resumes || abandoned else { state.note = solo ? "A walk is already running." : "A walk is already running. End it on the Mac first."; push(); return }
         fillName()
-        let problem: String? = house == nil && newHouse == nil ? "Scan the house on the iPhone first."
+        let problem: String? = house == nil && phoneHouse == nil && newHouse == nil ? "Scan the house on the iPhone first."
             : solo ? nil
             : !connected ? "Connect the iPhone by cable."
             : phoneAlone ? "The iPhone is recording by itself. End that walk on the phone first."
             : !namesAllowed && !testing ? "Allow location access so macOS shows network names."
             : names.isEmpty ? "Enter your Wi-Fi name." : nil
         if let problem { if survey == nil { state.trouble = nil }; state.note = problem; push(); return }
+        // The phone knows its place only in the house that is open on it, even if that one was closed or deleted here.
+        if newHouse == nil, let p = phoneHouse, p.id != house?.id {
+            do { try keep(p); onSaved?(nil) } catch { state.note = "Could not open the scan that is open on the phone: \(error.localizedDescription)"; push(); return }
+        }
         // Only now that the new recording is sure to start may the old one go.
         if let s = survey {
             if resumes { settle(); guard save() else { push(); return } } else { guard undo(s) else { return }; draft = nil; leftover = false }
@@ -288,8 +319,8 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         // Keep recording state until it is safely on disk. The phone, or the user, asks again.
         guard save() else { push(); return }
         let d = joiner.dropped
-        let keep = survey!.live.count + survey!.stops.count + (survey!.heard?.count ?? 0) > 0, homeless = survey!.house != house?.id
-        if keep, !solo, let s = survey, s.house == phoneHouse { link.send(.walk(s)) }
+        let keep = survey!.live.count + survey!.stops.count + (survey!.heard?.count ?? 0) > 0, homeless = library.house(survey!.house) == nil
+        if keep, !solo, let s = survey, s.house == phoneHouse?.id { link.send(.walk(s)) }
         survey = nil; leftover = false; state.walking = false; state.offline = nil; state.trouble = nil
         if !keep { warn("Nothing was recorded.", "The phone never knew where it was\(solo ? ", or it was not on Wi-Fi" : ""). Do this walk again.") }
         if state.paused { state.paused = false; pinger?.pause(false) }
@@ -372,7 +403,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     @discardableResult private func save() -> Bool {
         do {
-            if let h = unsaved { try library.save(h); unsaved = nil; house = library.house(); onSaved?(nil) }
+            if let h = unsaved { try keep(h); unsaved = nil; onSaved?(nil) }
             guard let s = survey, leftover || !s.live.isEmpty || !s.stops.isEmpty || s.heard?.isEmpty == false else { saved(); return true }
             try library.save(s); leftover = false; saved(); onSaved?(s.id); return true
         } catch { state.unsaved = true; state.note = "Could not save: \(error.localizedDescription) Nothing is lost yet. Free up space, then end the walk again."; return false }
@@ -401,7 +432,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         state.samples = survey?.live.count ?? state.samples; state.stops = survey?.stops.count ?? state.stops
         if let l = survey?.live { state.counts = l.reduce(into: [:]) { if $1.rssi != nil { $0[$1.band, default: 0] += 1 } } }
         state.scanReadyIn = cooling
-        state.wanted = target; state.session = survey == nil ? nil : session
+        state.wanted = target; state.session = survey == nil ? nil : session; state.house = survey?.house ?? phoneHouse?.id ?? house?.id
         state.rssi = signal?.rssi; state.band = signal?.rssi == nil ? nil : signal?.band; state.rtt = signal?.rtt
         // An older app on the other device only shows the note. A newer error in it matters more.
         var out = state

@@ -19,6 +19,8 @@ then use it to decide where to add access points (APs).
 | Roaming is worked out from the readings, not stored | Old walks get it too, and lag around each switch stays visible. |
 | Only the device that recorded a walk adds to it | Walks are copied both ways. If both could add, one side would have to lose readings. |
 | Deleting a walk affects one device | The other copy is the backup. A list of deleted walks stops it from coming back at the next connection. |
+| Each room keeps the saved view (`ARWorldMap`) that showed it best, and the user says which room they are in | ARKit forgets old places as a scan grows. A 50 minute, 13 room scan ended with 2,430 points of its last room and 67 of its first, so the phone could not be placed in the kitchen. ARKit compares the camera with one view at a time, so trying all of them blindly would take minutes. |
+| The Mac shows the scan that is open on the phone | A walk only fits the house the phone is placed in. |
 | Custom iPhone app, not an imported plan | The scan and the walk share coordinates, so nothing is aligned by hand. |
 | The phone's AR session refuses origin moves (`Phone/SteadySession.swift`) | RoomPlan moves the origin to the phone at the start of every room, which stacked each room on the first (measured on iOS 27). |
 | The phone is only mounted for later walks, never for a room scan | Scanning means sweeping the camera up, down and into corners. |
@@ -46,6 +48,8 @@ two metres from a reading and from 6.6 to 4.9 dB at three. Each map runs a quick
 not win, as with some layouts of several access points, it is not used. Only one real house has been tried.
 
 ## Not yet proven
+
+Being recognised in every room from the saved views: built from what one scan lost, not yet tried on a real phone.
 
 Where devices are, in a real house: an A6210 does hear them, but so far only the example data has checked the places.
 The A8000 and 6 GHz through an adapter have not been tried.

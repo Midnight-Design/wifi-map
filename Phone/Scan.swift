@@ -71,6 +71,7 @@ struct Scan: View {
             }.buttonStyle(.bordered).tint(.white).padding(6).background(.ultraThinMaterial, in: Capsule()).padding()
         }
         .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
+        .overlay { if t.choosing { RoomChooser(places: t.places, pick: { t.lookFor($0) }, cancel: { t.cancelChoosing() }) } }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
         .alert(title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
             Button(a == .cancel ? "Throw away everything" : "Throw away and rescan", role: .destructive) {
@@ -113,8 +114,8 @@ struct Scan: View {
             case .between: if holding { HoldStill(s: t.state) } else { between }
             case let .failed(why): failed(why)
             case .finding:
-                Text(t.rooms.isEmpty ? "Look around slowly to start again" : "Go back to a room you already scanned and look around slowly").font(.headline).multilineTextAlignment(.center)
-                Text(t.phaseSeconds > 20 ? "Try standing where you finished the last room, facing the same way, with the lights as they were." : "This works best from the last doorway you walked through.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Text(t.rooms.isEmpty ? "Look around slowly to start again" : "Go to any room you already scanned and look around slowly").font(.headline).multilineTextAlignment(.center)
+                if !t.rooms.isEmpty { Looking(t: t) { t.chooseAgain() } } else if !t.hint.isEmpty { Text(t.hint).font(.callout) }
                 if !t.rooms.isEmpty { done }
             case .steadying:
                 Text("Steadying").font(.title3.bold())
@@ -162,6 +163,7 @@ struct Scan: View {
         if let i = t.here {
             Text("You are in \(t.roomNames[i])" + (t.together ? ", \(t.spotsHere) Wi-Fi spot\(t.spotsHere == 1 ? "" : "s") so far" : "")).font(.headline).multilineTextAlignment(.center)
         } else if t.placed { Text("This spot is not in a finished room").font(.headline) }
+        if let i = t.here, t.placed, t.phaseSeconds > 5, t.isThin(i) { Label("The phone may not recognise this room later. Look around it slowly for a few seconds before you leave.", systemImage: "eye").font(.callout).multilineTextAlignment(.center) }
         if t.together, t.placed, !t.scanPaused { Missed(t: t) }
         if t.scanPaused { Big("Resume") { t.setPaused(false) } }
         else {

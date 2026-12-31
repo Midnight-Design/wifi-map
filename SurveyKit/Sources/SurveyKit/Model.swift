@@ -39,6 +39,8 @@ public struct RoomLabel: Codable, Equatable, Sendable {
 public struct House: Codable, Equatable, Sendable {
     public var id: UUID
     public var scanned: Date
+    /// Typed on the phone. Optional, because an older app does not send it.
+    public var name: String?
     public var surfaces: [Surface]
     public var floors: [FloorShape]
     public var furniture: [Furniture]
@@ -48,6 +50,7 @@ public struct House: Codable, Equatable, Sendable {
         self.id = id; self.scanned = scanned; self.surfaces = surfaces
         self.floors = floors; self.furniture = furniture; self.rooms = rooms
     }
+    public var title: String { name ?? "House scan, \(scanned.formatted(date: .abbreviated, time: .shortened))" }
 }
 
 public struct Pose: Codable, Equatable, Sendable {
