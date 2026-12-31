@@ -30,15 +30,19 @@
     <button id="lineup" aria-pressed="true" hidden>Line up the floors</button>
     <label class="slide">Space between floors<input id="spread" type="range" min="0" max="6" step="0.05" value="2.4"></label>
   </div></details>
+  <button id="slide" aria-label="Sidebar" title="Sidebar" aria-pressed="false" aria-controls="side"><svg viewBox="0 0 18 14" aria-hidden="true"><rect x=".75" y=".75" width="16.5" height="12.5" rx="2.5"/><path d="M11.25 1v12"/></svg></button>
   <span id="demo" hidden>Example data, not your house</span>
 </nav>
 <div id="cutrow" hidden><label class="slide">Cut position<input id="cutpos" type="range" min="0" max="1" step="0.005" value="0.5"></label><button id="axis" hidden>Turn cut</button></div>
 <section id="legend" aria-label="Legend"></section>
 <section id="section" hidden aria-label="Signal along the cut"></section>
-<aside id="channels" hidden aria-label="Channels"></aside>
-<aside id="networks" hidden aria-label="Networks"></aside>
-<aside id="roaming" hidden aria-label="Roaming"></aside>
-<aside id="devs" hidden aria-label="Your devices"></aside>
+<aside id="side" aria-label="Sidebar" inert>
+  <header><div id="tabs" class="seg" role="group" aria-label="What the sidebar shows"></div><button id="shut" aria-label="Close the sidebar" title="Close">&#x2715;</button></header>
+  <section id="devs" hidden aria-label="Devices"></section>
+  <section id="channels" hidden aria-label="Channels"></section>
+  <section id="networks" hidden aria-label="Networks"></section>
+  <section id="roaming" hidden aria-label="Roaming"></section>
+</aside>
 <div id="tip" hidden></div>
 <div id="empty" hidden><h1>No walk yet</h1><p>Scan the house on the iPhone, then start a walk.</p><button id="showdemo">Show an example house</button></div>
 <script type="module" src="app.js"></script>

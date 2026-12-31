@@ -72,7 +72,7 @@ A device uses one band at a time and apps cannot choose it. For full detail on e
 ### Roaming
 
 Diamonds mark each place the device switched band; larger orange ones mark a move to another access
-point. The **Roaming** panel lists the signal before and after, and any lost pings.
+point. **Roaming** in the sidebar lists the signal before and after, and any lost pings.
 
 ### Signal strength on the phone alone
 
@@ -88,7 +88,8 @@ A USB Wi-Fi adapter on the Mac listens the whole time you walk, so you also get:
 
 - Every network it hears, every few seconds, without stopping
 - How much of the time each channel is in use, when the access point says so
-- Where your own devices are: turn on **See other devices** under **View options**
+- Where the devices in your house are: open the sidebar with the button at the top right and choose **Devices**. The iPhone and the
+  Mac you walk with are left out, because they are just as loud wherever you go. You can correct that for each device
 
 Only devices on your own networks are recorded, going by the network name. If a neighbor uses the very same name, theirs count too.
 
