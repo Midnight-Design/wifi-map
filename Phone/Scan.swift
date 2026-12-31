@@ -162,6 +162,7 @@ struct Scan: View {
         if let i = t.here {
             Text("You are in \(t.roomNames[i])" + (t.together ? ", \(t.spotsHere) Wi-Fi spot\(t.spotsHere == 1 ? "" : "s") so far" : "")).font(.headline).multilineTextAlignment(.center)
         } else if t.placed { Text("This spot is not in a finished room").font(.headline) }
+        if t.together, t.placed, !t.scanPaused { Missed(t: t) }
         if t.scanPaused { Big("Resume") { t.setPaused(false) } }
         else {
             if t.together, t.canScan {

@@ -25,6 +25,7 @@ then use it to decide where to add access points (APs).
 | USB cable link | No dead spots, no Wi-Fi traffic of its own, and the floor plan stays private. |
 | Live readings while walking, all-band scans only at stops | A real scan takes about 11 s and macOS allows another about 10 s after it ends (measured). |
 | Printed markers are optional | They fix drift, and place a later walk when the phone no longer recognises the house. |
+| The phone points out missed places by distance to a reading, on the same side of a wall | Distance to the nearest reading is what the error depends on most, and a reading next door says little. |
 | No AP planner yet | One AP in one place cannot separate distance, wall and floor loss, so advice would be a guess. Moving the AP to candidate spots and walking each is the reliable way. |
 | No before/after slider yet | Walks can already be switched in the viewer. |
 | No T265, Flipper Zero or Windows VM | The iPhone covers position; the Flipper board sees only 2.4 GHz. |
@@ -38,6 +39,11 @@ Interference is worked out from channel overlap and neighbor strength, so a loud
 worse than it is. With a USB adapter, Channels also shows how busy access points say their channel is.
 
 Unmeasured areas are always hatched, never filled in with a guess.
+
+Between readings, signal follows a fit of one access point, distance and walls, corrected by the readings nearby. Hiding
+readings of a real two-floor walk and predicting them (6 GHz and 5 GHz together), the error fell from about 4.6 to 3.8 dB
+two metres from a reading and from 6.6 to 4.9 dB at three. Each map runs a quicker version of that test on itself, and where the fit does
+not win, as with some layouts of several access points, it is not used. Only one real house has been tried.
 
 ## Not yet proven
 

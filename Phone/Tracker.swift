@@ -24,6 +24,12 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     /// Which finished room the phone is in, from its position.
     @Published var here: Int?
     @Published var spotsHere = 0
+    /// Parts of the house this recording has not been near yet, nearest first.
+    @Published private(set) var gaps: [Coverage.Gap] = []
+    private(set) var coverage: Coverage?
+    private var walked: [(t: Double, p: SIMD3<Float>)] = [], lastGaps = 0.0, covered: UUID?
+    /// This recording gets signal readings, so only those count and not every place the phone has been.
+    private var signal = false
     /// Set while a finished room's walls are being scanned again.
     @Published var replacing: Int?
     private(set) var roomNames: [String] = []
@@ -165,7 +171,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         case let .state(s):
             // The recorder began a moment before its word got here.
             if s.holdStill != nil, state.holdStill == nil || s.scanFrom != state.scanFrom { let since = s.scanFrom ?? now; aiming.begin(history.reversed().prefix { $0.t >= since }.reversed().filter(\.ok).map(\.p.vec3)) }
-            state = s
+            state = s; follow(s)
             if solo, mode != .home { PhoneRadio.shared.keepAlive() }
             // The Mac can pause too. Ignore updates that were sent before our own tap arrived.
             if together, scanPaused != s.paused, now - pausedAt > 2 { scanPaused = s.paused }
@@ -182,8 +188,10 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
                 let left = owed.filter { $0.solo != solo || $0.session == running?.session }
                 if left.count < owed.count { if message?.hasPrefix("Could not") == true { message = nil }; owed = left; look(); settle() }
             }
-        case let .spots(p): spots = p
+        case let .spots(p): spots = p; for s in p where s.count == 3 { coverage?.visit(s.vec3) }
         case let .orb(p, rssi, _): orb(p.vec3, rssi)
+            if !signal { signal = true; walked = []; if mode == .scan { coverRooms() } else if coverage != nil { cover(house) } }
+            visited(p.vec3, now)
         case .walk, .names: break
         }
     }
@@ -265,14 +273,14 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     private func openScan() {
         mapTake += 1
         rooms = []; base = nil; replacing = nil; overlapping = nil; saveProblem = nil; checkpoint = nil; message = nil; aligned = false; fix = matrix_identity_float4x4
-        lastMap = nil; mustFind = false; jumped = false; seen = nil; oldRooms = 0; scanPaused = false; scanTime = 0; scanSeconds = 0; spots = []; mode = .scan
+        lastMap = nil; mustFind = false; jumped = false; seen = nil; oldRooms = 0; scanPaused = false; scanTime = 0; scanSeconds = 0; spots = []; walked = []; signal = false; mode = .scan
         // Rooms and maps are saved as they are made, so keep what was there in case of Cancel.
         before = read("rooms.json"); beforeMap = mapQueue.sync { try? Data(contentsOf: draftMap) }
         if let r = resume {
             resume = nil; lastMap = r.map
             // Without the original rooms, keep the finished house as it is and add beside it.
             if let s = r.saved, s.house == r.id { rooms = s.rooms } else { base = house }
-            oldRooms = rooms.count; mustFind = true; startClock(); sendDraft(); find()
+            oldRooms = rooms.count; coverRooms(); mustFind = true; startClock(); sendDraft(); find()
         } else { try? FileManager.default.removeItem(at: scanFile); try? FileManager.default.removeItem(at: draftMap); session.restart(ARWorldTrackingConfiguration()); startRoom(); startClock() }
     }
     /// Alone, a stop is only a speed test.
@@ -303,7 +311,35 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             guard let n = h.rooms.first?.name else { return "Room \(i + 1)" }
             used[n, default: 0] += 1; return used[n]! > 1 ? "\(n) \(used[n]!)" : n
         }
-        here = nil
+        here = nil; coverRooms()
+    }
+    /// Only the rooms of this sitting: where the user went in an earlier one is no longer known.
+    private func coverRooms() {
+        let r = rooms.dropFirst(oldRooms); cover(mode == .scan && !r.isEmpty ? HouseBuilder.plain(r.map(\.room), id: houseID) : nil)
+    }
+    /// Starts the list of missed places over for this house, keeping where readings were taken.
+    private func cover(_ h: House?) {
+        var c = h.map { Coverage($0) }; for w in walked { c?.visit(w.p) }; for s in spots where s.count == 3 { c?.visit(s.vec3) }
+        coverage = c; lastGaps = 0; if c == nil, !gaps.isEmpty { gaps = [] }
+    }
+    /// A reading was taken here.
+    private func visited(_ p: SIMD3<Float>, _ t: Double) {
+        guard mode != .home else { return }
+        if let l = walked.last, simd_distance(l.p, p) < 0.2 { return }
+        walked.append((t, p)); coverage?.visit(p)
+    }
+    /// The recorder says which walk this is, whoever started it.
+    private func follow(_ s: WalkState) {
+        guard mode == .walk, s.walking, let id = s.session, id != covered else { return }
+        // Joined partway, as after a restart, it is not known where the user has been. Better no advice than wrong advice.
+        covered = id; walked = []; spots = []; signal = false; cover(s.seconds > 5 ? nil : house)
+    }
+    private func visit(_ p: Pose) {
+        guard p.ok, mode == .walk ? state.walking : together else { return }
+        // Without signal readings, lag is measured wherever the phone goes.
+        if solo, !signal, state.rtt != nil, state.holdStill == nil, !state.paused, !scanPaused { visited(p.p.vec3, p.t) }
+        guard p.t - lastGaps > 1 else { return }
+        lastGaps = p.t; if let g = coverage?.gaps(from: p.p.vec3), g != gaps { gaps = g }
     }
     private func locate() {
         // Newest first: a doorway belongs to the room just finished.
@@ -376,6 +412,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     }
     private func discard(since t: Double, lost: Bool = false) {
         pending.removeAll { $0.t >= t }; history.removeAll { $0.t >= t }
+        walked.removeAll { $0.t >= t }; spots = []; coverRooms()   // the recorder sends the stops it kept
         if together { tell(.discard(since: t, session: sitting, lost: lost)) }
         sendDraft()
     }
@@ -550,7 +587,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: walk
 
-    func beginWalk() { guard !closing else { return }; listen(); mode = .walk; scanPaused = false; UIApplication.shared.isIdleTimerDisabled = true; run(useMap: !aligned) }
+    func beginWalk() { guard !closing else { return }; listen(); mode = .walk; scanPaused = false; if state.session == nil || state.session != covered { walked = []; spots = []; cover(nil) }; follow(state); UIApplication.shared.isIdleTimerDisabled = true; run(useMap: !aligned) }
 
     private func run(useMap: Bool) {
         let c = ARWorldTrackingConfiguration()
@@ -627,7 +664,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         let p = Pose(seq: seq, t: t, p: fix.apply(m.position), ok: ok)
         pending.append(p); history.append(p); if history.count > 36_000 { history.removeFirst(6_000) }
         if pending.count >= 3 { flush() }
-        follow(p, m)
+        follow(p, m); visit(p)
         let warm = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue; if hot != warm { hot = warm }
     }
     private func follow(_ p: Pose, _ m: simd_float4x4) {

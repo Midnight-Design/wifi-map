@@ -48,6 +48,7 @@ struct WalkScreen: View {
                     Text("\(clock(t.state.seconds)), \(t.state.samples) readings, \(t.state.stops) \(t.solo ? "speed test" : "scan")\(t.state.stops == 1 ? "" : "s")").monospacedDigit()
                     // During a scan the target needs this room, and marking an access point can wait.
                     if t.state.holdStill == nil {
+                        if t.placed, !t.state.paused { Missed(t: t) }
                         Button(t.state.paused ? "Resume" : "Pause") { t.setPaused(!t.state.paused) }.buttonStyle(.bordered)
                         if t.canScan { Big(t.solo ? "Test speed here" : t.state.scanReadyIn > 0 ? "Scan here (ready in \(t.state.scanReadyIn) s)" : "Scan here") { t.send(.scanHere) }.disabled(t.state.scanReadyIn > 0 || t.state.paused) }
                         HStack { Button("Mark access point") { naming = true }.disabled(!t.placed); Spacer(); Button("End walk") { t.send(.endWalk) } }.buttonStyle(.bordered)
@@ -58,6 +59,18 @@ struct WalkScreen: View {
         .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
         .overlay(alignment: .topLeading) { if !t.state.walking { Button("Done") { t.goHome() }.buttonStyle(.bordered).padding() } }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
+    }
+}
+
+/// Where to walk next, so no part of the house has to be guessed.
+struct Missed: View {
+    @ObservedObject var t: Tracker
+    var body: some View {
+        if let g = t.gaps.first {
+            let more = t.gaps.count - 1, far = max(1, Int(g.distance.rounded()))
+            Label("Not measured yet: \(g.room.map { "near the \($0.lowercased())" } ?? "a spot"), \(g.upstairs ? "upstairs" : g.downstairs ? "downstairs" : "\(far) m away")\(more > 0 ? ", and \(more) more" : "")", systemImage: "figure.walk")
+                .font(.callout).multilineTextAlignment(.center)
+        } else if let c = t.coverage, c.share > 0.5 { Label("No big gaps left\(t.mode == .walk ? "" : " in the finished rooms").", systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary) }
     }
 }
 
