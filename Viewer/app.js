@@ -8,6 +8,7 @@ import { span, splitOwn, interference, advise, tag, sources, without, HIDDEN } f
 import { roams, combine } from './roam.js';
 import { devices, locate, busy } from './heard.js';
 import { demoData } from './demo.js';
+import { plan, lined, move, back as unturned } from './align.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -43,8 +44,8 @@ const macHears = (s, b) => s.stops.some(t => t.nets.some(n => n.band === b));
 /** Our channel on a band, from anywhere it was heard. */
 const usual = (s, b) => best([...s.stops, ...s.sweeps].flatMap(t => splitOwn(t.nets, s.ownNames).own.filter(n => n.band === b)));
 
-const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, devs: false, devices: false, one: '', moves: true, centre: true, deep: false, palette: '' };
-try { state.palette = JSON.parse(localStorage.palette ?? '{}').dark; state.centre = localStorage.centre !== 'false'; state.deep = localStorage.deep === 'true'; } catch {}
+const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, devs: false, devices: false, one: '', moves: true, centre: true, deep: false, lineup: true, palette: '' };
+try { state.palette = JSON.parse(localStorage.palette ?? '{}').dark; state.centre = localStorage.centre !== 'false'; state.deep = localStorage.deep === 'true'; state.lineup = localStorage.lineup !== 'false'; } catch {}
 const pal = () => LOOK.palettes[state.palette] ?? Object.values(LOOK.palettes)[0];
 /** Sources switched off by the user, kept between walks and launches. */
 const off = { boxes: new Set(), names: new Set() };
@@ -173,7 +174,8 @@ function glide() {
   if (me.position.distanceToSquared(goal) > 1e-5) { me.position.lerp(goal, .18); dirty = true; }
 }
 /** The Mac app calls this a few times a second. Null means the phone has lost its place. */
-window.here = p => { at = p; };
+window.here = p => { sent = p; at = p && data?.turns ? move(data.turns, p) : p; };
+let sent = null;   // as the phone sent it
 
 const labels = [];
 function label(text, parent, at, level, cls = '') { const e = el('span', { textContent: text, className: cls }); e.style.display = 'none'; $('labels').append(e); labels.push({ e, parent, at, level, cls }); return e; }
@@ -190,7 +192,9 @@ function edit(e, what, get, save) {
 /** The Mac app keeps the name with the house. */
 const rename = (e, r) => edit(e, 'Room name', () => r.name, name => {
   r.name = name; data.house.names = [...(data.house.names ?? []).filter(n => Math.hypot(...n.p.map((v, k) => v - r.p[k])) > .5), { p: r.p, name }];
-  window.webkit?.messageHandlers?.names?.postMessage(JSON.stringify({ house: data.house.id, names: data.house.names }));
+  const names = data.turns ? data.house.names.map(n => ({ ...n, p: unturned(data.turns, n.p, .3) })) : data.house.names;   // where the scan has them
+  if (data.saved) data.saved.house.names = names;
+  window.webkit?.messageHandlers?.names?.postMessage(JSON.stringify({ house: data.house.id, names }));
 });
 /** Whether a floor above hides this point. */
 function covered(p, level) {
@@ -223,7 +227,7 @@ const places = new Map();
 function placeOf(key) {
   const at = key.startsWith('device:') ? whole.found.find(d => d.key === key.slice(7))?.at ?? []
     : [...whole.stops, ...whole.sweeps].flatMap(t => t.nets.filter(n => n.box === key).map(n => ({ p: n.p ?? t.p, rssi: n.rssi, band: n.band })));
-  const id = `${whole.id} ${key}`, k = places.get(id); if (k && at.length >= k.n && at.length <= k.n * 1.1) return k.place;
+  const id = `${whole.id} ${key} ${JSON.stringify(data.turns?.turns)}`, k = places.get(id); if (k && at.length >= k.n && at.length <= k.n * 1.1) return k.place;
   const place = locate(at); places.set(id, { n: at.length, place }); return place;
 }
 /** What gets a marker: every device while they are shown, and the network that was picked. */
@@ -511,7 +515,7 @@ function apply() {
   if (focus != null) document.querySelectorAll('#networks input')[list]?.focus();
 }
 
-const TOGGLES = ['path', 'spots', 'moves', 'names', 'stuff', 'devices', 'centre', 'deep'], MODES = { cut: 'Cutaway', chan: 'Channels', nets: 'Networks', roam: 'Roaming', devs: 'Your devices' };
+const TOGGLES = ['path', 'spots', 'moves', 'names', 'stuff', 'devices', 'centre', 'deep', 'lineup'], MODES = { cut: 'Cutaway', chan: 'Channels', nets: 'Networks', roam: 'Roaming', devs: 'Your devices' };
 const mode = () => Object.keys(MODES).find(k => state[k]) ?? 'map';
 const some = (k, b) => METRICS[k].from(survey, b).some(([p, v]) => p && Number.isFinite(v));
 /** Views and bands this walk has readings for. While there are none yet, all of them. */
@@ -531,7 +535,7 @@ function buttons() {
   $('band').replaceChildren(...list.map(([v, t]) => { const b = el('button', { textContent: t, title: v === 'rgb' ? 'All bands' : `${t} GHz`, onclick: () => { state.band = v; refresh('band'); } }); b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', on === v); return b; }));
   $('band').hidden = !METRICS[state.metric].band;
   for (const k of TOGGLES) $(k).setAttribute('aria-pressed', state[k]);
-  const nets = anyNets(), has = { cut: true, chan: nets, nets, roam: whole.roams.length > 0, devs: state.devices && whole.found.length > 0 }; $('devices').hidden = !whole.found.length; $('moves').hidden = !has.roam;
+  const nets = anyNets(), has = { cut: true, chan: nets, nets, roam: whole.roams.length > 0, devs: state.devices && whole.found.length > 0 }; $('devices').hidden = !whole.found.length; $('lineup').hidden = !data.crooked; $('moves').hidden = !has.roam;
   options('mode', [['map', 'Map'], ...Object.entries(MODES).filter(([k]) => has[k])], mode());
   document.body.classList.toggle('chan', state.chan || state.nets || state.roam || state.devs);
 }
@@ -549,8 +553,9 @@ function open(k) { for (const o in MODES) state[o] = o === k; refresh('mode'); s
 $('mode').onchange = e => open(e.target.value);
 for (const k of TOGGLES) $(k).onclick = () => {
   state[k] = !state[k];
-  if (k === 'centre' || k === 'deep') try { localStorage[k] = state[k]; } catch {}
+  if (k === 'centre' || k === 'deep' || k === 'lineup') try { localStorage[k] = state[k]; } catch {}
   if (k === 'devices') { if (!state.devices) { state.devs = false; if (state.one.startsWith('device:')) state.one = ''; } land(); build(); recolor(); refresh('mode'); }
+  if (k === 'lineup') return show(data.saved ?? data, false);
   if (k === 'deep') lens(); refresh(k); size();
 };
 const menu = $('options');
@@ -622,8 +627,13 @@ function fit() {
 
 /** One walk, or all of them joined when they were walked band by band. */
 const pick = id => id === 'all' && data.surveys.length > 1 ? combine(data.surveys) : data.surveys.find(s => s.id === id);
+/** The scan with its floors lined up. While it is still being made it stays as it is, because it would jump with every room. */
+function straight(d) {
+  if (!d.house || d.live) return d;
+  const p = plan(d.house, d.surveys); return !p.any ? d : state.lineup ? { ...lined(d, p), turns: p, saved: d, crooked: true } : { ...d, saved: d, crooked: true };
+}
 function show(d, frame) {
-  const keep = survey?.id; data = d; tagged.clear(); $('demo').hidden = !d.demo;
+  const keep = survey?.id; d = data = straight(d); window.here(sent); tagged.clear(); $('demo').hidden = !d.demo;
   $('empty').hidden = !!d.house; if (!d.house) { clear(); levels = survey = at = null; redraw(); return; }
   survey = pick(keep) ?? (d.surveys[0]?.band ? pick('all') : null) ?? d.surveys[0];
   $('survey').hidden = d.surveys.length < 2; $('survey').replaceChildren(...(d.surveys.length > 1 ? [{ id: 'all', name: 'All walks together' }] : []).concat(d.surveys).map(s => el('option', { value: s.id, textContent: s.name, selected: s.id === survey?.id })));
