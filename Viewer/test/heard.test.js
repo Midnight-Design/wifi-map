@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { match, sweeps, devices, locate, busy } from '../heard.js';
+import { along, itself, match, sweeps, devices, locate, busy } from '../heard.js';
 import { tag, without, sources } from '../channels.js';
 import { combine } from '../roam.js';
 import { demoData, DEVICES } from '../demo.js';
@@ -45,8 +45,22 @@ test('no floor is named for something heard from one height only', () => {
 });
 
 test('something carried along is recognised', () => {
-  const heard = Array.from({ length: 40 }, (_, i) => ({ t: i, p: [i, 1, 0], device: 'aa:aa:aa:aa:aa:aa', bssid: 'b', band: '5', ch: 36, rssi: -35 - i % 9 }));
-  assert.equal(devices(heard)[0].carried, true); assert.equal(devices(walk().heard).some(d => d.carried), false);
+  const at = (device, rssi, n, step = 1) => Array.from({ length: n }, (_, i) => ({ t: i, p: [i * step, 1, 0], device, bssid: 'b', band: '5', ch: 36, rssi: typeof rssi === 'number' ? rssi - i % 9 : rssi(i) }));
+  const long = at('w', -35, 40), short = [...at('w', -35, 5, .1), ...at('tv', -60, 9), ...at('desk', -35, 30, .05), ...at('near', i => -25 - 4 * i, 9)];
+  assert.deepEqual([...along(long)], [['w', true]]); assert.deepEqual([...along(short)], [['tv', false], ['near', false]]);   // the rest cannot be told
+  assert.equal(devices(walk().heard).some(d => d.carried), false);
+  const all = devices(short, {}, { near: ['w', 'tv'], say: { desk: true } }), of = k => all.find(d => d.key === k);
+  assert.deepEqual(['w', 'tv', 'desk', 'near'].map(k => of(k).carried), [true, false, true, false]);
+  assert.equal(devices(long, {}, { say: { w: false }, mac: 'w' })[0].name, 'Device w');
+});
+
+test('the Mac is told from the phone by the network it is on', () => {
+  const live = Array.from({ length: 60 }, (_, t) => ({ t, p: [t, 1, 0], rssi: -50, bssid: t < 30 ? 'AA' : 'BB', band: t < 30 ? '5' : '6' }));
+  const heard = (device, to) => Array.from({ length: to / 3 }, (_, i) => ({ t: i * 3, p: [i, 1, 0], device, bssid: 'aa', band: '5', ch: 36, rssi: -35 }));
+  const s = { live, heard: [...heard('mac', 30), ...heard('phone', 60)] };
+  assert.equal(itself(s, ['mac', 'phone']), 'mac'); assert.equal(devices(s.heard, {}, { mac: 'mac', near: ['mac'] }).find(d => d.key === 'mac').name, 'This Mac, probably');
+  assert.equal(itself({ live: live.slice(0, 30), heard: [...heard('mac', 30), ...heard('phone', 30)] }, ['mac', 'phone']), null);   // both fit
+  assert.equal(itself(s, ['mac']), null); assert.equal(itself(s, ['mac', 'elsewhere']), null); assert.equal(itself({ live: [], heard: s.heard }, ['mac', 'phone']), null);
 });
 
 test('switching a network off removes it from the adapter readings too', () => {

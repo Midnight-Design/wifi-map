@@ -33,15 +33,42 @@ export function sweeps(heard) {
   return out.map(({ t, nets }) => { const l = [...nets.values()]; return { t, nets: l, p: [0, 1, 2].map(i => l.reduce((a, n) => a + n.p[i], 0) / l.length) }; });
 }
 
-/** The user's devices, each with every reading of it. One with several addresses shows up more than once. */
-export function devices(heard, names = {}) {
-  const all = new Map();
-  for (const h of heard) if (h.device && h.p) { if (!all.has(h.device)) all.set(h.device, []); all.get(h.device).push(h); }
+const byDevice = heard => { const all = new Map(); for (const h of heard) if (h.device && h.p) { if (!all.has(h.device)) all.set(h.device, []); all.get(h.device).push(h); } return all; };
+/** Whether each device went along with the user, like a watch or a phone: then it was loud, and just as loud, wherever they
+ *  went. Says nothing of one that was heard too little, or by someone who hardly moved, because then staying put sounds the same. */
+export function along(heard) {
+  const out = new Map();
+  for (const [key, at] of byDevice(heard)) {
+    const l = at.map(h => h.rssi).sort((a, b) => a - b), of = q => l[Math.floor((l.length - 1) * q)], far = i => Math.max(...at.map(h => h.p[i])) - Math.min(...at.map(h => h.p[i]));
+    if (at.length >= 8 && Math.hypot(far(0), far(2)) > 6) out.set(key, of(.1) > -58 && of(.9) - of(.1) <= 16);
+  }
+  return out;
+}
+
+/** Which of the devices that went along is the Mac: the only one always heard on the access point and band the Mac was using
+ *  just then. macOS hides an app's own address, so it cannot simply be compared. Null when more than one
+ *  fits, or when no other was heard on this walk to compare it with. */
+export function itself(s, keys) {
+  let heard = 0; const all = byDevice(s.heard ?? []), fits = keys.filter(k => {
+    let same = 0, n = 0, i = 0;
+    for (const h of [...(all.get(k) ?? [])].sort((a, b) => a.t - b.t)) {
+      while (i + 1 < s.live.length && Math.abs(s.live[i + 1].t - h.t) <= Math.abs(s.live[i].t - h.t)) i++;
+      const q = s.live[i]; if (!q?.bssid || Math.abs(q.t - h.t) > 3) continue;
+      n++; if (q.bssid.toLowerCase() === h.bssid.toLowerCase() && q.band === h.band) same++;
+    }
+    if (n < 5) return false; heard++; return same >= n * .95;
+  });
+  return fits.length === 1 && heard > 1 ? fits[0] : null;
+}
+
+/** The user's devices, each with every reading of it. One with several addresses shows up more than once. `near` lists
+ *  the ones that went along on other walks, for when this one cannot tell, `mac` is the one that is this Mac, and `say` is what the user decided. */
+export function devices(heard, names = {}, { near = [], mac = null, say = {} } = {}) {
+  const all = byDevice(heard), went = along(heard);
   return [...all].map(([key, at]) => {
-    const levels = at.map(h => h.rssi).sort((a, b) => a - b), top = at.reduce((a, b) => a.rssi > b.rssi ? a : b);
-    return { key, name: names[key] || `Device ${key.slice(-5)}`, named: !!names[key], at, top, bands: [...new Set(at.map(h => h.band))].sort(),
-      // Always close by, wherever the user went: a watch, or the phone in their hand.
-      carried: at.length > 20 && levels[at.length / 10 | 0] > -58 };
+    const top = at.reduce((a, b) => a.rssi > b.rssi ? a : b), carried = say[key] ?? went.get(key) ?? near.includes(key);
+    return { key, name: names[key] || (key === mac && carried ? 'This Mac, probably' : `Device ${key.slice(-5)}`), named: !!names[key], at, top, bands: [...new Set(at.map(h => h.band))].sort(),
+      carried, why: key in say ? 'said' : key === mac ? 'mac' : 'near' };
   }).filter(d => d.at.length > 2).sort((a, b) => b.named - a.named || b.top.rssi - a.top.rssi);
 }
 

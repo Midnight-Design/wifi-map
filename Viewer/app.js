@@ -6,7 +6,7 @@ import { LOOK, mix, hex, along } from './palettes.js';
 import { paint, sheet, warm } from './paint.js';
 import { span, splitOwn, interference, advise, tag, sources, without, HIDDEN } from './channels.js';
 import { roams, combine } from './roam.js';
-import { devices, locate, busy } from './heard.js';
+import { devices, along as wentAlong, itself, match, locate, busy } from './heard.js';
 import { demoData } from './demo.js';
 import { plan, lined, move, back as unturned } from './align.js';
 
@@ -44,12 +44,16 @@ const macHears = (s, b) => s.stops.some(t => t.nets.some(n => n.band === b));
 /** Our channel on a band, from anywhere it was heard. */
 const usual = (s, b) => best([...s.stops, ...s.sweeps].flatMap(t => splitOwn(t.nets, s.ownNames).own.filter(n => n.band === b)));
 
-const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, devs: false, devices: false, one: '', moves: true, centre: true, deep: false, lineup: true, palette: '' };
+const state = { metric: 'signal', band: 'rgb', level: -1, cut: false, axis: 0, path: false, spots: true, names: true, stuff: false, chan: false, nets: false, roam: false, devs: false, dev: '', devices: false, one: '', moves: true, centre: true, deep: false, lineup: true, palette: '' };
 try { state.palette = JSON.parse(localStorage.palette ?? '{}').dark; state.centre = localStorage.centre !== 'false'; state.deep = localStorage.deep === 'true'; state.lineup = localStorage.lineup !== 'false'; } catch {}
 const pal = () => LOOK.palettes[state.palette] ?? Object.values(LOOK.palettes)[0];
 /** Sources switched off by the user, kept between walks and launches. */
 const off = { boxes: new Set(), names: new Set() };
 try { const o = JSON.parse(localStorage.off ?? '{}'); off.boxes = new Set(o.boxes); off.names = new Set(o.names); } catch {}
+/** What the user decided about devices: markers switched off, and whether one was along on the walk. */
+const picked = { off: new Set(), say: {} };
+try { const o = JSON.parse(localStorage.picked ?? '{}'); picked.off = new Set(o.off); picked.say = o.say ?? {}; } catch {}
+const keep = () => { try { localStorage.picked = JSON.stringify({ off: [...picked.off], say: picked.say }); } catch {} };
 let data, whole, survey, levels, box, fields = [], groups = [], maps = [], pins = [], moves = [], touched = false;
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
@@ -72,8 +76,10 @@ const mat = (T, o) => new T({ clippingPlanes: [plane], ...o });
 const mixed = () => state.band === 'rgb' && state.metric === 'signal';
 const band = () => state.band === 'rgb' ? '6' : state.band;
 
-/** Whether a panel takes the right side. On a phone panels open from the bottom, over the map. */
-const side = () => innerWidth > 600 && (state.chan || state.nets || state.roam || state.devs);
+/** What the sidebar can show, and which of it is showing. */
+const PANELS = { devs: 'Devices', chan: 'Channels', nets: 'Networks', roam: 'Roaming' }, panel = () => Object.keys(PANELS).find(k => state[k]);
+/** Whether the sidebar takes the right side. On a phone it comes up from the bottom, over the map. */
+const side = () => innerWidth > 600 && !!panel();
 let dirty = true;
 const redraw = () => { dirty = true; };
 orbit.addEventListener('change', redraw); orbit.addEventListener('start', () => { touched = true; });
@@ -141,7 +147,8 @@ function build() {
     const n = levelOf(levels, g.p[1]), m = new THREE.Mesh(new THREE.OctahedronGeometry(.13), mat(THREE.MeshBasicMaterial, { color: '#5cc8ff', depthTest: false, transparent: true })); m.renderOrder = 10; m.position.set(...g.p);
     const ring = new THREE.Mesh(new THREE.RingGeometry(g.within - .03, g.within, 64), mat(THREE.MeshBasicMaterial, { color: '#5cc8ff', transparent: true, opacity: .5, side: THREE.DoubleSide, depthWrite: false }));
     ring.rotation.x = -Math.PI / 2; ring.position.set(g.p[0], levels[n].y + .04, g.p[2]); groups[n].add(m, ring);
-    label(g.name, groups[n], new THREE.Vector3(g.p[0], g.p[1] + .4, g.p[2]), n, 'ap');
+    const e = label(g.name, groups[n], new THREE.Vector3(g.p[0], g.p[1] + .4, g.p[2]), n, 'ap');
+    if (g.key.startsWith('device:')) { e.style.pointerEvents = 'auto'; e.style.cursor = 'pointer'; e.title = 'Click for details'; e.onclick = () => inspect(g.key.slice(7)); if (g.key.slice(7) === state.dev && state.devs) { m.material.color.set('#ffffff'); m.scale.setScalar(1.5); ring.material.opacity = 1; } }
   }
   pins = (survey?.stops ?? []).map((s, i) => {
     const n = levelOf(levels, s.p[1]), m = new THREE.Mesh(new THREE.SphereGeometry(.065, 16, 12), mat(THREE.MeshBasicMaterial, { color: k.mark }));
@@ -230,11 +237,13 @@ function placeOf(key) {
   const id = `${whole.id} ${key} ${JSON.stringify(data.turns?.turns)}`, k = places.get(id); if (k && at.length >= k.n && at.length <= k.n * 1.1) return k.place;
   const place = locate(at); places.set(id, { n: at.length, place }); return place;
 }
-/** What gets a marker: every device while they are shown, and the network that was picked. */
+/** Devices in the house, without the ones the user had along. The panel shows them on the map too. */
+const inHouse = () => whole.found.filter(d => !d.carried), shown = () => state.devices || state.devs;
+/** What gets a marker: every device that is switched on while they are shown, and the network that was picked. */
 function guesses() {
   if (!whole) return [];
-  const keys = [...(state.devices ? whole.found.filter(d => !d.carried).map(d => 'device:' + d.key) : []), ...(state.metric === 'one' && state.one && !state.one.startsWith('device:') ? [state.one] : [])];
-  return keys.map(k => ({ ...placeOf(k), name: titleOf(k) })).filter(g => g.p);
+  const keys = [...(shown() ? inHouse().filter(d => !picked.off.has(d.key)).map(d => 'device:' + d.key) : []), ...(state.metric === 'one' && state.one && !state.one.startsWith('device:') ? [state.one] : [])];
+  return keys.map(k => ({ ...placeOf(k), key: k, name: titleOf(k) })).filter(g => g.p);
 }
 function titleOf(key) {
   if (key.startsWith('device:')) return whole.found.find(d => d.key === key.slice(7))?.name ?? 'Device';
@@ -433,9 +442,11 @@ function channelChart(band, nets, names) {
   return s;
 }
 
+/** Hides a panel that is not the one on show. On the way out the last one stays, or the sidebar would slide away empty. */
+const away = (box, k) => { if (panel()) box.hidden = !state[k]; return !state[k]; };
 function channels() {
-  const box = $('channels'); box.hidden = !state.chan; if (!state.chan) return;
-  const at = [...survey.stops, ...survey.sweeps].filter(s => s.nets.length).filter(s => state.level < 0 || levelOf(levels, s.p[1]) === state.level), kids = [el('h2', { textContent: 'Channels' })];
+  const box = $('channels'); if (away(box, 'chan')) return;
+  const at = [...survey.stops, ...survey.sweeps].filter(s => s.nets.length).filter(s => state.level < 0 || levelOf(levels, s.p[1]) === state.level), kids = [];
   if (!at.length) { box.replaceChildren(...kids, el('p', { textContent: 'Hold still for a scan during a walk to see your neighbors here.' })); return; }
   kids.push(el('p', { textContent: `${state.level < 0 ? 'Whole house' : levelName(state.level)}, from ${at.length} scan${at.length > 1 ? 's' : ''}. Each network is shown at its strongest.` }));
   const top = new Map(); for (const n of at.flatMap(s => s.nets)) { const k = (n.bssid ?? n.ssid) + n.band; if (!top.has(k) || top.get(k).rssi < n.rssi) top.set(k, n); }
@@ -466,9 +477,9 @@ function near(p) {
   return room && room.d < 4 ? `near ${room.r.name.toLowerCase()}, ${levelName(n).toLowerCase()}` : levelName(n).toLowerCase();
 }
 function networks() {
-  const box = $('networks'); box.hidden = !state.nets; if (!state.nets) return;
+  const box = $('networks'); if (away(box, 'nets')) return;
   const { boxes, names } = sources(whole), scroll = box.scrollTop, left = new Set(sources(survey).boxes.map(b => b.key));
-  if (!boxes.length) { box.replaceChildren(el('h2', { textContent: 'Networks' }), el('p', { textContent: 'Hold still for a scan during a walk to list networks here.' })); return; }
+  if (!boxes.length) { box.replaceChildren(el('p', { textContent: 'Hold still for a scan during a walk to list networks here.' })); return; }
   const row = (set, key, title, detail, rssi) => {
     const c = el('input', { type: 'checkbox', checked: !set.has(key), onchange: () => { c.checked ? set.delete(key) : set.add(key); apply(); } });
     c.dataset.key = key; const small = el('small', { textContent: detail });
@@ -478,7 +489,7 @@ function networks() {
   const ghz = e => [...e.bands].sort((a, b) => a - b).join(', ') + ' GHz';
   const all = fn => () => { off.boxes.clear(); off.names.clear(); fn?.(); apply(); };
   const one = boxes.filter(b => b.mine).length === 1; let count = 0;
-  box.replaceChildren(el('h2', { textContent: 'Networks' }), el('p', { textContent: 'Switch one off to see the maps and channel advice without it.' }),
+  box.replaceChildren(el('p', { textContent: 'Switch one off to see the maps and channel advice without it.' }),
     el('div', { className: 'group' }, el('button', { textContent: 'Show all', onclick: all() }), el('button', { textContent: 'Only mine', onclick: all(() => boxes.filter(b => !b.mine).forEach(b => off.boxes.add(b.key))) })),
     el('h3', { textContent: 'Access points' }),
     ...boxes.map(b => row(off.boxes, b.key, b.mine ? (one ? 'Your access point' : `Your access point ${++count}`) : [...b.names].join(', ') || 'No name', `${ghz(b)}, strongest ${near(b.at)}${b.key.startsWith('name:') ? '' : `, ID ${b.key.slice(-5)}`}`, b.rssi)),
@@ -486,25 +497,57 @@ function networks() {
     ...names.map(n => row(off.names, n.key, nameOf(n), `${n.mine ? 'Yours, ' : ''}${ghz(n)}`, n.rssi)));
   box.scrollTop = scroll;
 }
-/** The user's own devices the adapter heard. */
+/** The devices the adapter heard: the ones in the house, then the ones the user had along. One of them has a page of its own. */
 function devs() {
-  const box = $('devs'); box.hidden = !state.devs; if (!state.devs) return;
-  const many = whole.found.length;
-  box.replaceChildren(el('h2', { textContent: 'Your devices' }), el('p', { textContent: `${many} device${many === 1 ? '' : 's'} heard on your network. Quiet ones may be missing. Many devices hide their name, so click one to name it.` }),
-    ...whole.found.map(d => {
-      const at = d.carried ? null : placeOf('device:' + d.key), name = el('b', { textContent: d.name });
-      edit(name, 'Device name', () => d.name, v => { d.name = v; d.named = true; (data.devices ??= {})[d.key] = v; for (const [k, t] of tagged) if (t !== whole) tagged.delete(k); window.webkit?.messageHandlers?.names?.postMessage(JSON.stringify({ device: d.key, name: v })); build(); buttons(); recolor(); });
-      return el('div', { className: 'move' }, name, el('small', { textContent: `${d.carried ? 'Always close to you, so you were probably carrying it' : at ? `Probably ${near(at.p)}, give or take ${Math.round(at.within)} m${at.level || levels.length < 2 ? '' : ', maybe on another floor'}` : `Loudest ${near(d.top.p)}`}. ${d.bands.join(', ')} GHz, ID ${d.key.slice(-5)}. ` }, ), el('button', { textContent: 'Show its map', onclick: () => only('device:' + d.key) }));
-    }));
+  const box = $('devs'); if (away(box, 'devs')) return;
+  if (document.activeElement?.matches('#devs h2 input')) return;   // a walk in progress loads again while the user types
+  const one = whole.found.find(d => d.key === state.dev); if (one) return about(one, box);
+  const scroll = box.dataset.of ? 0 : box.scrollTop, focus = box.contains(document.activeElement) && document.activeElement.dataset.key; delete box.dataset.of;
+  const wide = box.querySelector('details')?.open, again = () => { keep(); build(); recolor(); buttons(); devs(); };
+  const all = inHouse().map(d => ({ d, at: placeOf('device:' + d.key) })), placed = all.filter(a => a.at), lost = all.filter(a => !a.at), gone = whole.found.filter(d => d.carried);
+  const row = ({ d, at }, note) => {
+    const tick = at && el('input', { type: 'checkbox', checked: !picked.off.has(d.key), onchange: () => { tick.checked ? picked.off.delete(d.key) : picked.off.add(d.key); again(); } }); if (tick) { tick.setAttribute('aria-label', `Show ${d.name} on the map`); tick.title = 'Show on the map'; tick.dataset.key = d.key; }
+    return el('div', { className: 'dev' }, ...(tick ? [el('label', {}, tick)] : []), el('button', { onclick: () => inspect(d.key) }, el('b', { textContent: d.name }), el('span', { textContent: `${d.top.rssi} dBm` }), el('small', { textContent: note ?? (at ? `Probably ${near(at.p)}` : `Loudest ${near(d.top.p)}`) })));
+  };
+  box.replaceChildren(el('p', { textContent: all.length ? 'Heard on your network. Quiet ones may be missing. Choose one to see more or to name it.' : 'Nothing else was heard on your network.' }),
+    ...(placed.length ? [el('div', { className: 'group' }, el('button', { textContent: 'Show all', onclick: () => { picked.off.clear(); again(); } }), el('button', { textContent: 'Show none', onclick: () => { for (const { d } of placed) picked.off.add(d.key); again(); } })), ...placed.map(a => row(a))] : []),
+    ...(lost.length ? [el('h3', { textContent: 'Heard, but too little to place' }), ...lost.map(a => row(a))] : []),
+    ...(gone.length ? [el('details', { open: wide ?? false }, el('summary', { textContent: `Left out: ${gone.length} you had with you` }), ...gone.map(d => row({ d }, WHY[d.why])))] : []));
+  box.scrollTop = scroll; if (focus) box.querySelector(`input[data-key="${focus}"]`)?.focus();
+}
+const WHY = { mac: 'It switched networks whenever this Mac did', near: 'Just as loud wherever you went', said: 'You said it was with you' };
+/** Everything known about one device. */
+function about(d, box) {
+  const key = 'device:' + d.key, on = state.metric === 'one' && state.one === key, at = d.carried ? null : placeOf(key), name = el('h2', { textContent: d.name }), levelsOf = d.at.map(h => h.rssi).sort((a, b) => a - b);
+  edit(name, 'Device name', () => d.name, v => { for (const t of [d, whole.found.find(o => o.key === d.key)]) if (t) { t.name = v; t.named = true; } (data.devices ??= {})[d.key] = v; for (const [k, t] of tagged) if (t !== whole) tagged.delete(k); window.webkit?.messageHandlers?.names?.postMessage(JSON.stringify({ device: d.key, name: v })); build(); buttons(); recolor(); });
+  // The usual strength in each room the user passed through.
+  const rooms = new Map(); for (const h of d.at) { const r = near(h.p), l = rooms.get(r) ?? []; l.push(h.rssi); rooms.set(r, l); }
+  const loud = [...rooms].map(([r, l]) => [r, l.sort((a, b) => a - b)[l.length >> 1]]).sort((a, b) => b[1] - a[1]).slice(0, 4), through = [...new Set(d.at.map(h => h.bssid))], walks = data.surveys.filter(s => s.heard?.some(h => h.device === d.key)).length;
+  const facts = [
+    ['Where', d.carried ? `${WHY[d.why]}, so it is left off the map` : at ? `Probably ${near(at.p)}, give or take ${Math.round(at.within)} m${at.level || levels.length < 2 ? '' : ', maybe on another floor'}` : 'Not enough readings to tell'],
+    ['Signal', `${levelsOf[0]} to ${levelsOf.at(-1)} dBm, usually ${levelsOf[levelsOf.length >> 1]}`],
+    ['Bands', d.bands.map(b => `${b} GHz`).join(', ')],
+    ['Access point', through.map(b => `ID ${b.slice(-5)}`).join(', ')],
+    ['Heard', `${d.at.length} times${data.surveys.length > 1 ? `, on ${walks} of ${data.surveys.length} walks` : ''}`],
+    // The second digit of an address says whether the device made it up.
+    ['Address', d.key], ['Address type', '26ae'.includes(d.key[1]) ? 'Private. The device made it up, so it says nothing about the maker, and it can change' : 'Built in, so it stays the same'],
+  ];
+  const say = v => { picked.say[d.key] = v; if (v && state.one === key) state.one = ''; keep(); tagged.clear(); survey = pick(whole.id); setup(false); };
+  const scroll = box.dataset.of === d.key ? box.scrollTop : 0; box.dataset.of = d.key;
+  box.replaceChildren(el('button', { className: 'up', textContent: '\u2039 All devices', onclick: () => inspect('') }), name,
+    el('div', { className: 'does' }, el('button', { textContent: on ? 'Hide its signal' : 'Show its signal', onclick: () => { if (on) { state.one = ''; state.metric = 'signal'; land(); build(); refresh('metric'); } else only(key); } }), el('button', { textContent: 'Rename', onclick: () => name.click() }), el('button', { textContent: d.carried ? 'It was not with me' : 'I had it with me', onclick: () => say(!d.carried) })),
+    el('dl', {}, ...facts.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })])),
+    el('h3', { textContent: 'Loudest' }), ...loud.map(([r, v]) => { const bar = el('i'); bar.style.width = `${Math.max(4, Math.min(100, (v + 95) / .65))}%`; return el('div', { className: 'loud' }, el('span', { textContent: r[0].toUpperCase() + r.slice(1) }), el('span', { textContent: `${v} dBm` }), bar); }));
+  box.scrollTop = scroll;
 }
 const moved = r => r.kind === 'band' ? `Switched from ${r.from.band} to ${r.to.band} GHz` : `${r.sure ? 'Moved' : 'Probably moved'} to another access point`;
 const cost = r => [`Signal ${r.from.rssi ?? '?'} before, ${r.to.rssi ?? '?'} dBm after`, ...(r.kind === 'ap' && r.sure ? [`${r.from.bssid.slice(-5)} to ${r.to.bssid.slice(-5)}, now ${r.to.band} GHz`] : []), r.lost ? `${r.lost} ping${r.lost > 1 ? 's' : ''} lost` : 'No dropout'];
 function roaming() {
-  const box = $('roaming'); box.hidden = !state.roam; if (!state.roam) return;
+  const box = $('roaming'); if (away(box, 'roam')) return;
   const list = whole.roams.filter(r => state.level < 0 || levelOf(levels, r.p[1]) === state.level), ap = list.filter(r => r.kind === 'ap');
   // Holding on past this point means a device stays on a far access point when a nearer one would do.
   const late = ap.filter(r => r.from.rssi < -75).length;
-  box.replaceChildren(el('h2', { textContent: 'Roaming' }), el('p', { textContent: `${ap.length} move${ap.length === 1 ? '' : 's'} between access points, ${list.length - ap.length} between bands.` }),
+  box.replaceChildren(el('p', { textContent: `${ap.length} move${ap.length === 1 ? '' : 's'} between access points, ${list.length - ap.length} between bands.` }),
     ...(late ? [el('p', { className: 'say', textContent: `${late} time${late > 1 ? 's' : ''} it held on until the signal was below −75 dBm. Lowering the access points' power, or turning on 802.11k and 802.11v, helps it move sooner.` })] : []),
     ...list.map(r => el('div', { className: 'move' }, el('b', { textContent: moved(r) }), el('small', { textContent: `${near(r.p)}. ${cost(r).join('. ')}.` }))));
 }
@@ -515,8 +558,7 @@ function apply() {
   if (focus != null) document.querySelectorAll('#networks input')[list]?.focus();
 }
 
-const TOGGLES = ['path', 'spots', 'moves', 'names', 'stuff', 'devices', 'centre', 'deep', 'lineup'], MODES = { cut: 'Cutaway', chan: 'Channels', nets: 'Networks', roam: 'Roaming', devs: 'Your devices' };
-const mode = () => Object.keys(MODES).find(k => state[k]) ?? 'map';
+const TOGGLES = ['path', 'spots', 'moves', 'names', 'stuff', 'devices', 'centre', 'deep', 'lineup'];
 const some = (k, b) => METRICS[k].from(survey, b).some(([p, v]) => p && Number.isFinite(v));
 /** Views and bands this walk has readings for. While there are none yet, all of them. */
 const views = () => { const l = Object.keys(METRICS).filter(k => METRICS[k].band ? BANDS.some(b => some(k, b)) : some(k)); return l.length ? l : Object.keys(METRICS).filter(k => k !== 'one'); };
@@ -529,39 +571,52 @@ function buttons() {
   // The view on show stays listed even when switching networks off emptied it, so the menu never names another one.
   options('metric', Object.keys(METRICS).filter((v => k => v.includes(k) || k === state.metric)(views())).map(k => [k, k === 'one' ? titleOf(state.one) : METRICS[k].name]), state.metric);
   // Each device has a map of its own, listed under the usual views.
-  if (state.devices && whole.found.length) $('metric').append(el('optgroup', { label: 'Your devices' }, ...whole.found.filter(d => state.one !== 'device:' + d.key).map(d => el('option', { value: 'device:' + d.key, textContent: d.name }))));
+  if (shown() && inHouse().length) $('metric').append(el('optgroup', { label: 'Devices' }, ...inHouse().filter(d => state.one !== 'device:' + d.key).map(d => el('option', { value: 'device:' + d.key, textContent: d.name }))));
   options('level', [[-1, 'All floors'], ...levels.map((_, n) => [n, levelName(n)])], state.level); $('level').hidden = levels.length < 2;
   const on = state.band === 'rgb' && !mixed() ? band() : state.band, bands = heardOn(), list = [...(state.metric === 'signal' && mixes() ? [['rgb', 'All']] : []), ...bands.map(b => [b, b])];
   $('band').replaceChildren(...list.map(([v, t]) => { const b = el('button', { textContent: t, title: v === 'rgb' ? 'All bands' : `${t} GHz`, onclick: () => { state.band = v; refresh('band'); } }); b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', on === v); return b; }));
   $('band').hidden = !METRICS[state.metric].band;
   for (const k of TOGGLES) $(k).setAttribute('aria-pressed', state[k]);
-  const nets = anyNets(), has = { cut: true, chan: nets, nets, roam: whole.roams.length > 0, devs: state.devices && whole.found.length > 0 }; $('devices').hidden = !whole.found.length; $('lineup').hidden = !data.crooked; $('moves').hidden = !has.roam;
-  options('mode', [['map', 'Map'], ...Object.entries(MODES).filter(([k]) => has[k])], mode());
-  document.body.classList.toggle('chan', state.chan || state.nets || state.roam || state.devs);
+  $('devices').hidden = !whole.found.length; $('lineup').hidden = !data.crooked; $('moves').hidden = !whole.roams.length;
+  options('mode', [['map', 'Map'], ['cut', 'Cutaway']], state.cut ? 'cut' : 'map');
+  const now = panel(), tabs = has(); document.body.classList.toggle('chan', !!now); $('side').inert = !now; $('slide').hidden = !tabs.length; $('slide').setAttribute('aria-pressed', !!now);
+  $('tabs').replaceChildren(...tabs.map(k => { const b = el('button', { textContent: PANELS[k], onclick: () => slide(k) }); b.setAttribute('aria-pressed', k === (now ?? tab)); return b; }));
 }
+/** Panels this walk has something for. */
+const has = () => Object.keys(PANELS).filter(k => ({ devs: whole.found.length, chan: anyNets(), nets: anyNets(), roam: whole.roams.length })[k]);
 const anyNets = () => [...whole.stops, ...whole.sweeps].some(s => s.nets.length);
 /** Moves off a view or band this walk has nothing for. */
 function land() {
   if (!views().includes(state.metric)) state.metric = views()[0];
   const b = heardOn(); if (METRICS[state.metric].band && (state.band === 'rgb' && state.metric === 'signal' ? !mixes() : !b.includes(band()))) state.band = busiest(b);
 }
-function refresh(key) { land(); buttons(); if (key === 'metric' || key === 'band') recolor(); else arrange(); if (key === 'level' || key === 'mode') { channels(); networks(); roaming(); devs(); } }
+function refresh(key) { land(); buttons(); if (key === 'metric' || key === 'band') recolor(); else arrange(); if (key === 'metric') devs(); if (key === 'level' || key === 'mode') { channels(); networks(); roaming(); devs(); } }
 $('metric').onchange = e => { const v = e.target.value; if (v.startsWith('device:')) return only(v); const was = state.metric; state.metric = v; if (was === 'one' || v === 'one') build(); refresh('metric'); };
 $('level').onchange = e => { state.level = +e.target.value; refresh('level'); };
-/** Shows the plain map, the cutaway or one of the panels. */
-function open(k) { for (const o in MODES) state[o] = o === k; refresh('mode'); size(); }
-$('mode').onchange = e => open(e.target.value);
+$('mode').onchange = e => { state.cut = e.target.value === 'cut'; refresh('cut'); size(); };
+/** Brings the sidebar out with one of its panels, or puts it away. */
+let tab = 'devs';
+function slide(k) {
+  const was = shown(), list = state.devs; for (const o in PANELS) state[o] = o === k; if (k) tab = k;
+  if (was !== shown() || state.dev && list !== state.devs) { if (!shown() && state.one.startsWith('device:')) state.one = ''; land(); build(); recolor(); }
+  refresh('mode'); size();
+}
+$('slide').onclick = () => slide(panel() ? null : has().includes(tab) ? tab : has()[0]);
+$('shut').onclick = () => { slide(null); $('slide').focus(); };
+/** Opens the page of one device. Without a device, the list. */
+function inspect(key) { state.dev = key; if (!state.devs) return slide('devs'); build(); recolor(); devs(); $('devs').scrollTop = 0; }
 for (const k of TOGGLES) $(k).onclick = () => {
   state[k] = !state[k];
   if (k === 'centre' || k === 'deep' || k === 'lineup') try { localStorage[k] = state[k]; } catch {}
-  if (k === 'devices') { if (!state.devices) { state.devs = false; if (state.one.startsWith('device:')) state.one = ''; } land(); build(); recolor(); refresh('mode'); }
+  if (k === 'devices') { if (!shown() && state.one.startsWith('device:')) state.one = ''; land(); build(); recolor(); }
   if (k === 'lineup') return show(data.saved ?? data, false);
   if (k === 'deep') lens(); refresh(k); size();
 };
 const menu = $('options');
 /** Closes the menu if it is open, otherwise goes back to the plain map, so one step back never does both. */
-const back = wasOpen => { if (wasOpen) menu.open = false; else if (levels && mode() !== 'map') open('map'); };
-addEventListener('keydown', e => { if (e.key === 'Escape') back(menu.open); });
+const back = wasOpen => { if (wasOpen) menu.open = false; else if (levels && state.cut) { state.cut = false; refresh('cut'); size(); } };
+// A click leaves the sidebar alone, because the map is used along with it.
+addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (menu.open || !panel() || !levels) back(menu.open); else if (state.devs && state.dev) inspect(''); else slide(null); });
 // A click on the map steps back. A drag turns the view and changes nothing else.
 let press;
 $('view').addEventListener('pointerdown', e => { press = { x: e.clientX, y: e.clientY, open: menu.open }; });
@@ -572,14 +627,24 @@ $('spread').oninput = $('cutpos').oninput = arrange;
 $('survey').onchange = e => { survey = pick(e.target.value); setup(false); };
 
 const tagged = new Map();   // walks prepared since the last load
-function prepare(s) { const t = tag({ ...s, roams: s.roams ?? roams(s.live) }); return { ...t, found: devices(t.heard ?? [], data.devices) }; }
+function prepare(s) { const t = tag({ ...s, roams: s.roams ?? roams(s.live) }); return { ...t, found: devices(t.heard ?? [], data.devices, { ...close(), say: picked.say }) }; }
+/** Devices that went along on some walk and stayed put on none, and which of them is the Mac. */
+let went; const close = () => {
+  if (went?.of !== data) {
+    const told = data.surveys.map(s => [...wentAlong(match(s).heard ?? [])]).flat(), stays = new Set(told.filter(([, v]) => !v).map(([k]) => k)), all = [...new Set(told.filter(([, v]) => v).map(([k]) => k))];
+    went = { of: data, near: all.filter(k => !stays.has(k)), mac: data.surveys.map(s => s.phone ? null : itself(s, all)).find(Boolean) ?? null };
+  }
+  return went;
+};
 function setup(frame) {
   const s = survey ?? { id: '', live: [], stops: [], path: [], aps: [], ownNames: [] };
   if (!tagged.has(s.id)) tagged.set(s.id, prepare(s)); whole = tagged.get(s.id); survey = without(whole, off);
   levels = storeys(data.house); box = bounds(levels, survey.path);
   if (state.level >= levels.length) state.level = -1;
   const open = side();
-  if (!anyNets()) state.chan = state.nets = false; if (!whole.roams.length) state.roam = false; if (!whole.found.length) state.devs = false;
+  if (!whole.found.some(d => d.key === state.dev)) state.dev = '';
+  const p = panel(); if (p && !has().includes(p)) { state[p] = false; const next = has()[0]; if (next) state[tab = next] = true; }
+  if (!shown() && state.one.startsWith('device:')) state.one = '';
   if (side() !== open) size();
   land(); build(); buttons(); recolor(); channels(); networks(); roaming(); devs();
   if (frame) fit();

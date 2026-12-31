@@ -35,6 +35,7 @@ then use it to decide where to add access points (APs).
 | A USB adapter runs in a Linux machine in OrbStack | macOS has no driver for one. Docker Desktop's Linux has Wi-Fi switched off (checked in 4.67), and Apple's own USB passthrough needs macOS 27 and an entitlement a free account may not get. |
 | That machine is not isolated, and the scanner hides the Mac's files from itself | OrbStack gives USB devices only to machines that are not isolated. Hiding the shared folders keeps mistakes in the scanner away from them. It is not a wall: the scanner runs as root. |
 | The adapter only adds, and the Mac's readings stay the reference | Two receivers disagree by several dB. The adapter is matched to the Mac band by band within each walk, and a band that cannot be matched is not used for our own signal. |
+| The phone and Mac the user carries are recognized by loudness, not by address | iOS tells no app its own Wi-Fi address, and macOS 27 gives apps 02:00:00:00:00:00 for the Mac's own and an empty table for others. A terminal still sees both, so this looks possible until the app itself tries. |
 | Only devices on the user's own networks are recorded | Finding a neighbor's phone is not what this is for. The scanner drops them before anything is stored. A network is the user's by its name, so a neighbor using the very same name cannot be told apart. |
 | A location is shown with its likely error, or not at all | Neighbors are only heard from one side, which often leaves many places equally likely. |
 
