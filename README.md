@@ -51,6 +51,8 @@ and walks are kept as long as you keep the `Local.xcconfig` file, which holds th
 5. Go to the next room and repeat. Do every floor in one go and take the stairs slowly.
 6. Tap **All done**. The map is on the Mac and on the phone.
 
+If the floors came out turned against each other, the map lines them up by their walls. **View options** has a switch for it.
+
 A new house scan never replaces an older one. **My scans** lists them all: open, rename or delete one there.
 
 To measure the same house again, tap **Add Wi-Fi readings** and choose the room you are in. Scans made before
