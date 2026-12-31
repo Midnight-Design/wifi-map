@@ -38,7 +38,7 @@ struct WalkScreen: View {
                 if t.solo { MacWaiting(t: t) }
                 if t.state.holdStill != nil { HoldStill(s: t.state) }
                 else if !t.placed {
-                    Text(t.hint.isEmpty ? "Finding your place" : t.hint).font(.headline).multilineTextAlignment(.center)
+                    if t.lost { Looking(t: t) { t.chooseAgain() } } else { Text(t.hint.isEmpty ? "Finding your place" : t.hint).font(.headline).multilineTextAlignment(.center) }
                     if t.canUseMarkers { Button("Use a printed marker instead") { t.useMarkers() }.buttonStyle(.bordered) }
                 }
                 if t.hot { Label("The phone is hot. Pause and let it cool.", systemImage: "thermometer.high") }
@@ -57,7 +57,8 @@ struct WalkScreen: View {
             }.padding().frame(maxWidth: .infinity).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .top) { ScanBar(s: t.state).padding(.horizontal, 16) }.warnings(t).padding()
         }
         .overlay(alignment: .topTrailing) { MiniMap(t: t).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 14)).padding() }
-        .overlay(alignment: .topLeading) { if !t.state.walking { Button("Done") { t.goHome() }.buttonStyle(.bordered).padding() } }
+        .overlay { if t.choosing { RoomChooser(places: t.places, pick: { t.lookFor($0) }, cancel: { t.cancelChoosing() }) } }
+        .overlay(alignment: .topLeading) { if !t.state.walking, !t.choosing { Button("Done") { t.goHome() }.buttonStyle(.bordered).padding() } }
         .alert("Hold the phone next to the access point", isPresented: $naming) { TextField("Name", text: $name); Button("Mark") { t.markAccessPoint(name) }; Button("Cancel", role: .cancel) {} }
     }
 }

@@ -18,7 +18,7 @@ struct Guide: View {
     private let steps = [
         Step(icon: "laptopcomputer.and.iphone", title: "Use a Mac if you can", text: "Plugged into a Mac running WiFi Map, you get signal on every band and your neighbors' networks. Without one, this phone maps lag, dropouts and speed. Signal needs a short setup."),
         Step(icon: "house", title: "Scan one room at a time", text: "Point at the walls and move slowly. Tap Finish this room, stand still for the Wi-Fi test, then walk to the next room. Do both floors in one go, and take the stairs slowly."),
-        Step(icon: "figure.walk", title: "Walk again for more detail", text: "The house is saved. Tap Walk to add readings any time."),
+        Step(icon: "figure.walk", title: "Walk again for more detail", text: "The scan is saved. Tap Add Wi-Fi readings any time and choose the room you are in."),
         Step(icon: "wifi", title: "Do one band at a time", text: "A phone uses one band at once and apps cannot choose it. Give each band its own Wi-Fi name on your access point, join one, pick that band here, and walk. The map joins the walks."),
         Step(icon: "arrow.triangle.swap", title: "See where it switches", text: "Diamonds on the map mark each change of band or access point. Without a Mac, this needs the signal setup."),
     ]

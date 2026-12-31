@@ -44,12 +44,17 @@ and walks are kept as long as you keep the `Local.xcconfig` file, which holds th
 ## Map your home
 
 1. Plug the iPhone into the Mac and open WiFi Map on both. Skip the Mac to use the phone alone.
-2. Tap **Scan house and Wi-Fi together**. Carry the phone in one hand and the open laptop in the other.
+2. Tap **Start a new house scan**, then **Rooms and Wi-Fi together**. Carry the phone in one hand and the open laptop in the other.
 3. Scan one room, tap **Finish this room**, and stand still for the Wi-Fi scan (about 14 seconds with a Mac).
 4. Tap **Scan another spot** a few times in larger rooms. More spots give a sharper map.
    Orange floor on the small map was missed, and the phone names the nearest such place.
 5. Go to the next room and repeat. Do every floor in one go and take the stairs slowly.
 6. Tap **All done**. The map is on the Mac and on the phone.
+
+A new house scan never replaces an older one. **My scans** lists them all: open, rename or delete one there.
+
+To measure the same house again, tap **Add Wi-Fi readings** and choose the room you are in. Scans made before
+the phone saved a view of every room are only recognised in a few places, mostly where the scan ended.
 
 ### One band at a time
 

@@ -19,7 +19,7 @@ struct Home: View {
     @State private var trying = false
     @State private var sheet: Sheet?
     @State private var next: Sheet?
-    enum Sheet: Identifiable, Hashable { case map(UUID?), walks, signal, guide; var id: Self { self } }
+    enum Sheet: Identifiable, Hashable { case map(UUID?), walks, scans, signal, guide; var id: Self { self } }
 
     var body: some View {
         ScrollView {
@@ -34,19 +34,13 @@ struct Home: View {
                 }
                 if let m = t.message { Text(m).foregroundStyle(.secondary) }
                 if RoomCaptureSession.isSupported { VStack(alignment: .leading, spacing: 18) { scan }.disabled(t.waiting) } else { Text("Room scanning needs an iPhone Pro with LiDAR.").font(.headline) }
-                if t.hasMap {
-                    HStack(spacing: 12) {
-                        tile("Map", "map") { sheet = .map(nil) }
-                        tile("Walks", "list.bullet") { sheet = .walks }
-                    }
-                }
                 if t.solo { options.disabled(t.waiting) }
                 Button("How it works") { sheet = .guide }
                 Text(Version.text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }.padding(24)
         }
-        .onAppear { if !guideSeen { sheet = .guide }; if t.hasMap { map.warm() } }
-        .onChange(of: t.hasMap) { _, has in if has { map.warm() } }
+        .onAppear { if !guideSeen { sheet = .guide }; if t.house != nil { map.warm() } }
+        .onChange(of: t.house != nil) { _, has in if has { map.warm() } }
         .onChange(of: scene) { _, now in
             guard pending != nil else { return }
             if now == .background { left = true } else if now == .active, left { resume() }
@@ -54,14 +48,15 @@ struct Home: View {
         .fullScreenCover(item: $sheet, onDismiss: { if let n = next { next = nil; sheet = n } }) { s in
             switch s {
             case let .map(id): MapScreen(map: map, id: id)
-            case .walks: WalkList(walk: walk, open: { next = .map($0); sheet = nil }, close: { sheet = nil; t.look() })
+            case .walks: WalkList(walk: walk, open: { next = .map($0); sheet = nil }, close: { sheet = nil })
+            case .scans: ScanList(walk: walk, open: { if t.open($0) { next = .map(nil) }; sheet = nil }, delete: { t.delete($0) }, close: { sheet = nil }, busy: t.state.walking, rename: { t.name($0, as: $1) })
             case .signal: SignalSetup(walk: walk) { sheet = nil }
             case .guide: Guide { guideSeen = true; sheet = nil }
             }
         }
-        .confirmationDialog(t.house == nil ? "Start over? The rooms of the unfinished scan are thrown away." : "Replace the current house? Earlier walks are kept but only show with the house they were made in.", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Scan house and Wi-Fi together", role: .destructive) { withSignal { t.beginTogether() } }
-            Button("Scan the house only", role: .destructive) { withSignal { t.beginScan() } }
+        .confirmationDialog(t.unfinished ? "Start a new house scan? The unfinished scan is thrown away. Finished scans stay." : "Start a new house scan? It is saved beside the others in My scans.", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Rooms and Wi-Fi together", role: t.unfinished ? .destructive : nil) { withSignal { t.beginTogether() } }
+            Button("Rooms only", role: t.unfinished ? .destructive : nil) { withSignal { t.beginScan() } }
         }
     }
 
@@ -95,20 +90,22 @@ struct Home: View {
         } icon: { Image(systemName: t.solo ? "iphone" : "checkmark.circle.fill").foregroundStyle(t.solo ? Color.accentColor : .green) }
     }
     @ViewBuilder private var scan: some View {
-        if t.house == nil, !t.unfinished { Text((t.solo ? "" : "Hold the phone in one hand and the open laptop in the other. ") + "Scan one room at a time, on every floor, in one go.").foregroundStyle(.secondary) }
         if t.unfinished {
-            Text("A scan was cut short. Its finished rooms are saved.").foregroundStyle(.secondary)
-            Big("Continue the scan") { withSignal { t.continueScan(wifi: true) } }
+            item("Continue the scan", "A scan was cut short. Its finished rooms are saved.", "arrow.clockwise", main: true) { withSignal { t.continueScan(wifi: true) } }
         }
-        if t.house != nil {
-            if !t.unfinished { Big("Walk") { withSignal { t.beginWalk() } }; Button("Add more rooms") { withSignal { t.continueScan(wifi: true) } }.frame(maxWidth: .infinity) }
-            Button("Scan house again") { confirm = true }.frame(maxWidth: .infinity)
-        } else if t.unfinished {
-            Button("Start over") { confirm = true }.frame(maxWidth: .infinity)
-        } else {
-            Big("Scan house and Wi-Fi together") { withSignal { t.beginTogether() } }
-            Button("Scan the house only") { withSignal { t.beginScan() } }.frame(maxWidth: .infinity)
+        item("Start a new house scan", "Measures your rooms and Wi-Fi, one room at a time." + (t.solo ? "" : " Hold the phone in one hand and the open laptop in the other."), "viewfinder", main: t.house == nil && !t.unfinished) { confirm = true }
+        if let h = t.house {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) { Text("Open scan").font(.callout).foregroundStyle(.secondary); Text(h.title).font(.title3.bold()) }.padding(.top, 6)
+                item("See the map", "Wi-Fi in 3D, room by room.", "map") { sheet = .map(nil) }
+                if t.canWalk {
+                    item("Add Wi-Fi readings", "Walk through this house again. Start in any room you scanned.", "figure.walk") { withSignal { t.beginWalk() } }
+                    if !t.unfinished { item("Add more rooms", "Scan rooms that are missing.", "plus.square") { withSignal { t.continueScan(wifi: true) } } }
+                } else { Text("This phone no longer has the camera views of this scan, so nothing can be added to it.").font(.callout).foregroundStyle(.secondary) }
+                item("Walks", "Rename, share or delete recordings of this scan.", "list.bullet") { sheet = .walks }
+            }
         }
+        if !walk.houses.isEmpty { item("My scans", "\(walk.houses.count) saved. Open, rename or delete one.", "square.stack") { sheet = .scans } }
     }
     private var options: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -122,8 +119,15 @@ struct Home: View {
             Divider()
         }
     }
-    private func tile(_ title: String, _ icon: String, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { Label(title, systemImage: icon).font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8) }.buttonStyle(.bordered)
+    /// One action, with what it does.
+    private func item(_ title: String, _ help: String, _ icon: String, main: Bool = false, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title2).frame(width: 32).foregroundStyle(main ? Color.white : Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) { Text(title).font(.headline); Text(help).font(.callout).foregroundStyle(main ? Color.white.opacity(0.85) : Color.secondary).multilineTextAlignment(.leading) }
+                Spacer(minLength: 0)
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(main ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.white.opacity(0.07)), in: RoundedRectangle(cornerRadius: 14)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 
