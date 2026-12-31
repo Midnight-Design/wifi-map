@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { storeys, levelOf, bounds, grid, estimate, inside, CELL } from './field.js';
+import { trend } from './trend.js';
 import { LOOK, mix, hex, along } from './palettes.js';
 import { paint, sheet, warm } from './paint.js';
 import { span, splitOwn, interference, advise, tag, sources, without, HIDDEN } from './channels.js';
@@ -16,7 +17,7 @@ const best = nets => nets.length ? nets.reduce((a, b) => a.rssi > b.rssi ? a : b
 const own = (s, st, band) => best(splitOwn(st.nets, s.ownNames).own.filter(n => n.band === band && s.ownNames.includes(n.ssid)));
 const BANDS = ['2.4', '5', '6'];
 const METRICS = {
-  signal: { name: 'Signal', unit: 'dBm', band: true, good: true, lo: -85, hi: -40, edge: -67, edgeText: 'Weak past −67', from: (s, b) => [
+  signal: { name: 'Signal', unit: 'dBm', band: true, fit: trend, good: true, lo: -85, hi: -40, edge: -67, edgeText: 'Weak past −67', from: (s, b) => [
     ...s.live.filter(q => q.p && q.band === b).map(q => [q.p, q.rssi]), ...s.stops.map(t => [t.p, own(s, t, b)?.rssi]),
     // The adapter also hears our other bands, but only counts where it could be matched to the Mac.
     ...s.sweeps.map(t => own(s, t, b)).filter(n => n?.fit).map(n => [n.p, n.rssi])] },
@@ -27,7 +28,7 @@ const METRICS = {
     const o = own(s, t, b) ?? (u === undefined ? u = usual(s, b) : u); return [t.p, o ? interference(o, splitOwn(t.nets, s.ownNames).others) : null]; }); } },
 };
 /** One network or device, picked from a panel or the menu. */
-METRICS.one = { name: 'One network', unit: 'dBm', band: true, good: true, lo: -90, hi: -40, from: (s, b) => {
+METRICS.one = { name: 'One network', unit: 'dBm', band: true, fit: trend, good: true, lo: -90, hi: -40, from: (s, b) => {
   const k = state.one; if (!k) return [];
   if (k.startsWith('device:')) return s.found.find(d => d.key === k.slice(7))?.at.filter(h => h.band === b).map(h => [h.p, h.rssi]) ?? [];
   const pick = t => best(t.nets.filter(n => n.box === k && n.band === b)), at = [...s.stops, ...s.sweeps].map(t => [t.p, pick(t)]).filter(([, n]) => n);
@@ -271,8 +272,8 @@ function fieldsOf(m, mx) {
     if (seen.size >= 16) seen.delete(seen.keys().next().value);
     const by = (mx ? BANDS : [band()]).map(b => points(m, b)), heard = by.map(f => f.some(pts => pts.length));
     seen.set(key, levels.map((l, n) => {
-      if (!mx) { const g = grid(l, by[0][n], box); return { pts: g.pts, g }; }
-      const bands = BANDS.map((b, i) => { const g = grid(l, heard[i] ? bandPoints(m, b, n, by[i][n]) : [], box); return { heard: heard[i], pts: g.pts, g }; });
+      if (!mx) { const g = grid(l, by[0][n], box, m.fit); return { pts: g.pts, g }; }
+      const bands = BANDS.map((b, i) => { const g = grid(l, heard[i] ? bandPoints(m, b, n, by[i][n]) : [], box, m.fit); return { heard: heard[i], pts: g.pts, g }; });
       return { bands, pts: bands.flatMap(b => b.pts), g: (bands.find(b => b.heard) ?? bands[0]).g };
     }));
   }

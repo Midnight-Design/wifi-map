@@ -60,21 +60,22 @@ export function inside(poly, x, z) {
   return c;
 }
 
-function crosses(px, pz, qx, qz, s) {
-  const [ax, az] = s.a, [bx, bz] = s.b;
-  const d1 = (bx - ax) * (pz - az) - (bz - az) * (px - ax), d2 = (bx - ax) * (qz - az) - (bz - az) * (qx - ax);
-  if (d1 * d2 >= 0) return false;
-  const d3 = (qx - px) * (az - pz) - (qz - pz) * (ax - px), d4 = (qx - px) * (bz - pz) - (qz - pz) * (bx - px);
-  return d3 * d4 < 0;
-}
-
-export function wallsBetween(level, px, pz, qx, qz) {
+/** Lines as plain numbers, four each, because the fit in trend.js asks for a great many of these. */
+const flat = new WeakMap();
+const four = l => Float64Array.from(l.flatMap(s => [...s.a, ...s.b]));
+function crossed(l, px, pz, qx, qz, enough) {
   let n = 0;
-  for (const w of level.walls) {
-    if (!crosses(px, pz, qx, qz, w)) continue;
-    if (!level.gaps.some(g => g.kind !== 'window' && crosses(px, pz, qx, qz, g))) n++;
+  for (let i = 0; i < l.length && n < enough; i += 4) {
+    const ax = l[i], az = l[i + 1], bx = l[i + 2], bz = l[i + 3], ux = bx - ax, uz = bz - az;
+    if ((ux * (pz - az) - uz * (px - ax)) * (ux * (qz - az) - uz * (qx - ax)) >= 0) continue;
+    const dx = qx - px, dz = qz - pz; if ((dx * (az - pz) - dz * (ax - px)) * (dx * (bz - pz) - dz * (bx - px)) < 0) n++;
   }
   return n;
+}
+/** A way through anywhere along the line means that none of the walls count. */
+export function wallsBetween(level, px, pz, qx, qz) {
+  let f = flat.get(level); if (!f) flat.set(level, f = { walls: four(level.walls), ways: four(level.gaps.filter(g => g.kind !== 'window')) });
+  const n = crossed(f.walls, px, pz, qx, qz, Infinity); return n && crossed(f.ways, px, pz, qx, qz, 1) ? 0 : n;
 }
 
 export function bounds(levels, extra = []) {
@@ -112,7 +113,8 @@ function sides(level, pts) {
 /** Whether the line between two points on opposite sides of a wall passes through it, not beside it. */
 const through = (s, px, pz, dx, dz) => (dx * (s.az - pz) - dz * (s.ax - px)) * (dx * (s.bz - pz) - dz * (s.bx - px)) < 0;
 
-/** Value and confidence (0 to 1) at a point, or null where nothing was measured near enough. */
+/** Value and confidence (0 to 1) at a point, or null where nothing was measured near enough. With `pts.trend`, the
+ *  readings are what is left after taking that off, so it is added back. */
 export function estimate(level, pts, x, z) {
   const { lines, walls, of, here } = sides(level, pts), n = lines.length;
   for (let j = 0; j < n; j++) { const s = lines[j]; here[j] = s.ux * (z - s.az) - s.uz * (x - s.ax); }
@@ -133,8 +135,10 @@ export function estimate(level, pts, x, z) {
   }
   const s2 = spread(a, third), far = a * a + SKIP * s2; let sw = 0, sv = 0;
   for (let i = 0; i < near.length; i += 2) { const w = weight(near[i], far, s2); sw += w; sv += w * near[i + 1]; }
-  return sw ? { v: sv / sw, c: trust(a) } : null;
+  return sw ? { v: whole(pts.trend, sv / sw, x, z), c: trust(a) } : null;
 }
+/** Puts the fit back on what the readings said is left over, without going far past anything measured. */
+const whole = (t, v, x, z) => t ? Math.min(t.hi, Math.max(t.lo, v + t(x, z))) : v;
 /** Smoothing for the nearest and third-nearest distance, as twice its square. Never much wider than the nearest reading, or a value would leak through a wall. */
 function spread(a, third) { const s = Math.min(BLUR[1], Math.max(BLUR[0], Math.min(third * 0.6, Math.max(0.6, a * 0.8)))); return 2 * s * s; }
 const SKIP = 23;   // where a reading counts a ten-billionth of the nearest one, the slow part is left out
@@ -205,7 +209,7 @@ function sweep(level, pts, b, nx, nz, on, v, c, indoors) {
     for (let q = 0; q < pts.length; q++) if (i1[q] >= 0) add(near, q * nx, i0[q], i1[q], pts[q].v, cut, s2, sw, sv);
     for (let i = first; i <= last; i++) {
       const k = j * nx + i; if (!on[k] || !level.floors.length && !sw[i]) continue;
-      indoors[k] = 1; if (sw[i]) { v[k] = sv[i] / sw[i]; c[k] = trust(a1[i]); }
+      indoors[k] = 1; if (sw[i]) { v[k] = whole(pts.trend, sv[i] / sw[i], b.x0 + (i + 0.5) * CELL, z); c[k] = trust(a1[i]); }
     }
   }
 }
@@ -215,11 +219,13 @@ function apart(p, s) {
   return (s.ax + s.ux * t - p.x) ** 2 + (s.az + s.uz * t - p.z) ** 2;
 }
 
-/** Grid over one storey. `v` is NaN where unknown; `in` marks cells that are indoors; `pts` is the thinned readings, for `estimate`. */
-export function grid(level, points, b) {
+/** Grid over one storey. `v` is NaN where unknown; `in` marks cells that are indoors; `pts` is the thinned readings, for `estimate`.
+ *  `fit` may describe how the value changes from place to place, and then the readings only correct it. See trend.js. */
+export function grid(level, points, b, fit) {
   const nx = Math.ceil((b.x1 - b.x0) / CELL), nz = Math.ceil((b.z1 - b.z0) / CELL);
   const v = new Float32Array(nx * nz).fill(NaN), c = new Float32Array(nx * nz), indoors = new Uint8Array(nx * nz);
-  const pts = thin(points); sweep(level, pts, b, nx, nz, plan(level, b, nx, nz), v, c, indoors);
+  let pts = thin(points); const t = fit?.(level, pts); if (t) pts = Object.assign(pts.map(p => ({ ...p, v: p.v - t(p.x, p.z) })), { trend: t });
+  sweep(level, pts, b, nx, nz, plan(level, b, nx, nz), v, c, indoors);
   // Carry the values two cells past the walls, so the picture can be trimmed to the exact outline.
   for (let ring = 0; ring < 2; ring++) {
     const was = indoors.slice();

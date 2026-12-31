@@ -47,6 +47,7 @@ and walks are kept as long as you keep the `Local.xcconfig` file, which holds th
 2. Tap **Scan house and Wi-Fi together**. Carry the phone in one hand and the open laptop in the other.
 3. Scan one room, tap **Finish this room**, and stand still for the Wi-Fi scan (about 14 seconds with a Mac).
 4. Tap **Scan another spot** a few times in larger rooms. More spots give a sharper map.
+   Orange floor on the small map was missed, and the phone names the nearest such place.
 5. Go to the next room and repeat. Do every floor in one go and take the stairs slowly.
 6. Tap **All done**. The map is on the Mac and on the phone.
 
