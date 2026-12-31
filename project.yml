@@ -24,7 +24,8 @@ targets:
     platform: macOS
     deploymentTarget: "14.0"
     sources:
-      - Mac
+      - { path: Mac, excludes: [Scanner] }
+      - { path: Mac/Scanner/scanner.py, buildPhase: resources }
       - Shared
       # Leaves the tests out. A new folder inside Viewer needs its own line like vendor, or its files land one level up.
       - { path: Viewer, excludes: [test, vendor], buildPhase: &viewer { copyFiles: { destination: resources, subpath: Viewer } } }

@@ -122,7 +122,7 @@ function packed(grids, zero, cover) {
  *  Unknown places are hatched. One grid also gets a line at the trouble threshold. */
 export function paint(renderer, target, { grids, cover, heard, p, m, look, level, box }) {
   // Counting from the threshold keeps a flat patch exactly on it at exactly 0, so rounding cannot scatter bits of line over it.
-  const { nx, nz } = grids[0], zero = p ? m.lo : m.edge, set = (v, c) => v.set(...c);
+  const { nx, nz } = grids[0], zero = p ? m.lo : m.edge ?? m.lo - 60, set = (v, c) => v.set(...c);
   target.setSize(nx * S, nz * S); const trim = outline(target, level, box);
   u.cells.value = packed(grids, zero, cover); u.outline.value = trim; u.trimmed.value = !!trim; u.size.value.set(nx, nz);
   u.mixed.value = !!p; u.scale.value = 1 / (m.hi - m.lo); u.start.value = (zero - m.lo) / (m.hi - m.lo); u.line.value = look.line; look.gap.forEach((c, i) => set(u.gap.value[i], c));

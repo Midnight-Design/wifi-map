@@ -1,6 +1,7 @@
 """Stands in for the iPhone so the Mac app can be tested end to end.
 Walks the example house while the Mac takes real Wi-Fi readings.
   python3 tools/fake-phone.py &  then run the Mac app with WIFIMAP_LOCAL=1 WIFIMAP_DATA=/some/folder
+Add WIFIMAP_NAMES='Your network' to hear your own devices through a USB adapter.
 """
 import json, socket, subprocess, sys, threading, time, uuid, pathlib
 root = pathlib.Path(__file__).resolve().parent.parent

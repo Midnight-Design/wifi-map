@@ -7,3 +7,4 @@ Local.xcconfig
 .build-test/
 .swiftpm/
 xcuserdata/
+__pycache__/

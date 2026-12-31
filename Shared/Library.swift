@@ -65,6 +65,13 @@ struct Library {
         try FileManager.default.createDirectory(at: root.appending(path: "names"), withIntermediateDirectories: true)
         try write(names, namesFile(id))
     }
+    /// Names the user gave their own devices, by address.
+    private var devicesFile: URL { root.appending(path: "names/devices.json") }
+    private var devices: [String: String] { decode(devicesFile, [String: String].self) ?? [:] }
+    func save(device: String, name: String) throws {
+        try FileManager.default.createDirectory(at: root.appending(path: "names"), withIntermediateDirectories: true)
+        var all = devices; all[device] = name.isEmpty ? nil : name; try write(all, devicesFile)
+    }
     /// Names and dates of the saved files. Any save, rename or delete changes it, whoever made it.
     func stamp() -> String {
         ["houses", "walks", "names"].flatMap { d in ((try? FileManager.default.contentsOfDirectory(at: root.appending(path: d), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []).map { u in
@@ -78,9 +85,9 @@ struct Library {
             func encode(to e: Encoder) throws { try house.encode(to: e); var c = e.container(keyedBy: Key.self); try c.encode(names, forKey: .names) }
         }
         func named(_ h: House) -> Named { Named(house: h, names: decode(namesFile(h.id), [RoomLabel].self) ?? []) }
-        struct Index: Encodable { var house: Named?; var surveys: [Survey]; var live = false }
-        if let draft, let d = try? JSONEncoder().encode(Index(house: named(draft), surveys: survey.map { [$0] } ?? [], live: true)) { return d }
+        struct Index: Encodable { var house: Named?; var surveys: [Survey]; var live = false; var devices: [String: String] }
+        if let draft, let d = try? JSONEncoder().encode(Index(house: named(draft), surveys: survey.map { [$0] } ?? [], live: true, devices: devices)) { return d }
         let h = house()
-        return (try? JSONEncoder().encode(Index(house: h.map(named), surveys: h.map(walks) ?? []))) ?? Data("{\"house\":null,\"surveys\":[]}".utf8)
+        return (try? JSONEncoder().encode(Index(house: h.map(named), surveys: h.map(walks) ?? [], devices: devices))) ?? Data("{\"house\":null,\"surveys\":[]}".utf8)
     }
 }

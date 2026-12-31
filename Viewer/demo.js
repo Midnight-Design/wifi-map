@@ -40,6 +40,8 @@ export function truth(levels, band, [x, y, z]) {
   return Math.max(-94, ref - 28 * Math.log10(d) - perWall * wallsBetween(levels[l], AP[0], AP[2], x, z) - perFloor * l);
 }
 
+export const DEVICES = [{ id: '3c:00:00:00:00:01', name: 'TV', band: '5', p: [3.5, .8, .5] }, { id: '3c:00:00:00:00:02', name: 'Printer', band: '2.4', p: [2, .8, 8] }, { id: '3c:00:00:00:00:03', name: 'Laptop', band: '5', p: [10.8, UP + .8, 7.6] }];
+
 const ROUTES = [
   [[1, 3], [5.8, 1.5], [5.8, 4.5], [2, 4.5], [6, 2.5], [8, 2.5], [11, 1], [11, 4], [9.5, 4.2], [9.5, 6], [11, 8], [7.5, 8], [7, 6], [4.8, 5], [2.9, 4.8], [2.9, 6.5], [1, 8]],
   [[7, 8], [7, 4.8], [3.9, 4.6], [3.9, 3], [1, 3], [3.9, 3], [3.9, 4.7], [6.4, 4.7], [6.4, 1], [6.4, 4.8], [9, 4.8], [11, 3.5], [11, 6.5], [9, 6.5]],
@@ -66,10 +68,21 @@ export function demoData() {
           const nets = ['2.4', '5', '6'].map((b, q) => ({ ssid: 'Home', bssid: '02:11:22:33:44:5' + [4, 5, 6][q], band: b, ch: [6, 149, 37][q], width: [20, 80, 160][q], rssi: Math.round(truth(levels, b, p) + rnd() * 3) }));
           nets.push({ ...nets[0], ssid: 'Home Guest', bssid: '06:11:22:33:44:54' });
           near.forEach(([ssid, band, ch, width, q, ref], n) => nets.push({ ssid, bssid: `aa:bb:cc:0${n}:00:01`, band, ch, width, rssi: Math.round(ref - 28 * Math.log10(Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])) + rnd() * 4) }));
-          stops.push({ p, bssid: live.at(-1).bssid, nets: nets.filter(n => n.rssi > -92), down: Math.max(15, 900 + 22 * (rssi + 45)) });
+          stops.push({ p, t: live.length - 1, bssid: live.at(-1).bssid, nets: nets.filter(n => n.rssi > -92), down: Math.max(15, 900 + 22 * (rssi + 45)) });
         }
       }
     }
   });
-  return { house: demoHouse, surveys: [{ id: 'demo', name: 'Example walk', date: 0, house: 'demo', ownNames: ['Home'], live, stops, path, aps: [{ name: 'Access point', p: AP }] }], demo: true };
+  // A USB adapter along for the walk: every network about every three seconds, and three devices. It reads 4 dB low, as another antenna might.
+  const heard = [];
+  live.forEach(({ t, p }) => {
+    if (t % 3 === 0) {
+      for (const [b, ch, width, n, use] of [['2.4', 6, 20, 4, 41], ['5', 149, 80, 5, 18]]) heard.push({ t, p, sweep: t, bssid: '02:11:22:33:44:5' + n, ssid: 'Home', band: b, ch, width, busy: use, joined: 6, rssi: Math.round(truth(levels, b, p) + rnd() * 5) - 4 });
+      near.forEach(([ssid, band, ch, width, q, ref], n) => { const v = Math.round(ref - 28 * Math.log10(Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])) + rnd() * 5) - 4; if (band !== '6' && v > -90) heard.push({ t, p, sweep: t, ssid, bssid: `aa:bb:cc:0${n}:00:01`, band, ch, width, busy: 12 + n * 9, rssi: v }); });
+    }
+    DEVICES.forEach(({ id, band, p: q }, n) => { if ((t + n) % 4) return;
+      const l = levelOf(levels, p[1]), d = Math.max(1, Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])), v = Math.round(-38 - 28 * Math.log10(d) - 5 * wallsBetween(levels[l], q[0], q[2], p[0], p[2]) + rnd() * 6);
+      if (v > -90) heard.push({ t, p, device: id, bssid: '02:11:22:33:44:5' + (band === '5' ? 5 : 4), band, ch: band === '5' ? 149 : 6, rssi: v }); });
+  });
+  return { devices: Object.fromEntries(DEVICES.map(d => [d.id, d.name])), house: demoHouse, surveys: [{ id: 'demo', name: 'Example walk', date: 0, house: 'demo', ownNames: ['Home'], live, stops, path, heard, aps: [{ name: 'Access point', p: AP }] }], demo: true };
 }

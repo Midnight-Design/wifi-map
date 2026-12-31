@@ -86,7 +86,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         server = d.string(forKey: "server") ?? ""
         super.init()
         house = library.house()
-        if testing { ownNames = "Home"; speed = .off }
+        if testing { ownNames = ProcessInfo.processInfo.environment["WIFIMAP_NAMES"] ?? "Home"; speed = .off }
         #if os(macOS)
         place.delegate = self
         if !testing { place.requestWhenInUseAuthorization() }
@@ -103,6 +103,11 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     /// Starts measuring lag to this router. Nil stops it.
     func ping(_ router: String?) { pinger = router.flatMap(Pinger.init); pinger?.pause(state.paused || state.holdStill != nil) }
+
+    /// What a USB adapter heard. It keeps listening during a scan: standing still only helps it.
+    func hear(_ h: [Heard]) { if survey != nil, !state.paused { joiner.add(h.filter { $0.t >= hearFrom }) } }
+    /// Readings arrive a few seconds late, so some from before the start or during a pause still come in after it.
+    private var hearFrom = 0.0
 
     private func sample() {
         guard survey != nil, !state.paused, state.holdStill == nil, let s = radio.read(pinger?.take() ?? ([], 0)) else { return }
@@ -208,7 +213,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
             state = WalkState(); state.note = "Scan cancelled."; push(); onSaved?(nil)
         case .pause, .resume:
             guard survey != nil else { return }
-            state.paused = c == .pause; pinger?.pause(state.paused); push()
+            state.paused = c == .pause; hearFrom = uptime; pinger?.pause(state.paused); push()
         }
     }
 
@@ -219,7 +224,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         do { if let earlier { try library.save(earlier) } else { try library.discard(s) }; return true } catch { state.note = "Could not cancel: \(error.localizedDescription) Free up space, then try again."; push(); return false }
     }
 
-    private var names: [String] { ownNames.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+    var names: [String] { ownNames.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
 
     /// `newHouse` is set when the house is being scanned during this same walk.
     private func start(newHouse: UUID? = nil, as id: UUID = UUID()) {
@@ -257,7 +262,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         } else { oldPath = [] }
         // Access points stay put between walks unless marked again.
         if newHouse == nil { survey!.aps = library.walks(of: house!).first { !$0.aps.isEmpty }?.aps.map { AccessPoint(name: $0.name, p: $0.p) } ?? [] }
-        lastOnline = uptime; state = WalkState(); state.walking = true; state.note = newHouse == nil ? solo ? "Walk slowly. Stop in each room to test the speed." : "Walk slowly. Stop in each room to scan." : "Recording Wi-Fi while you scan the house."
+        lastOnline = uptime; hearFrom = uptime; state = WalkState(); state.walking = true; state.note = newHouse == nil ? solo ? "Walk slowly. Stop in each room to test the speed." : "Walk slowly. Stop in each room to scan." : "Recording Wi-Fi while you scan the house."
         push(); sendSpots()
     }
 
@@ -283,7 +288,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         // Keep recording state until it is safely on disk. The phone, or the user, asks again.
         guard save() else { push(); return }
         let d = joiner.dropped
-        let keep = survey!.live.count + survey!.stops.count > 0, homeless = survey!.house != house?.id
+        let keep = survey!.live.count + survey!.stops.count + (survey!.heard?.count ?? 0) > 0, homeless = survey!.house != house?.id
         if keep, !solo, let s = survey, s.house == phoneHouse { link.send(.walk(s)) }
         survey = nil; leftover = false; state.walking = false; state.offline = nil; state.trouble = nil
         if !keep { warn("Nothing was recorded.", "The phone never knew where it was\(solo ? ", or it was not on Wi-Fi" : ""). Do this walk again.") }
@@ -299,6 +304,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
             survey?.live.append(s)
             if let r = s.rssi { link.send(.orb(p: s.p!, rssi: r, rtt: s.rtt)) }
         }
+        let h = joiner.drainHeard(now: uptime), had = survey?.heard ?? []; if !h.isEmpty { survey?.heard = had + h }
         survey?.path = oldPath + joiner.track.path(step: 0.25)
     }
 
@@ -367,7 +373,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     @discardableResult private func save() -> Bool {
         do {
             if let h = unsaved { try library.save(h); unsaved = nil; house = library.house(); onSaved?(nil) }
-            guard let s = survey, leftover || !s.live.isEmpty || !s.stops.isEmpty else { saved(); return true }
+            guard let s = survey, leftover || !s.live.isEmpty || !s.stops.isEmpty || s.heard?.isEmpty == false else { saved(); return true }
             try library.save(s); leftover = false; saved(); onSaved?(s.id); return true
         } catch { state.unsaved = true; state.note = "Could not save: \(error.localizedDescription) Nothing is lost yet. Free up space, then end the walk again."; return false }
     }
@@ -407,9 +413,14 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
     func stamp() -> String? { draft == nil ? library.stamp() : nil }
     func index() -> Data { library.index(draft: draft, survey: survey?.house == draft?.id ? survey : nil) }
 
-    /// Room names typed on the map.
+    /// Room and device names typed on the map.
     func rename(_ json: String) {
         struct Names: Decodable { var house: UUID, names: [RoomLabel] }
+        struct Device: Decodable { var device, name: String }
+        if let d = try? JSONDecoder().decode(Device.self, from: Data(json.utf8)) {
+            do { try library.save(device: d.device, name: d.name) } catch { state.note = "Could not save the device name: \(error.localizedDescription)" }
+            return
+        }
         guard let n = try? JSONDecoder().decode(Names.self, from: Data(json.utf8)) else { return }
         do { try library.save(names: n.names, house: n.house) } catch { state.note = "Could not save the room name: \(error.localizedDescription)" }
     }

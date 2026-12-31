@@ -1,4 +1,5 @@
 // Channel overlap and interference. No DOM, so it runs under node --test.
+import { match, sweeps } from './heard.js';
 
 const mW = dbm => 10 ** (dbm / 10);
 export const dBm = mw => mw > 0 ? 10 * Math.log10(mw) : -Infinity;
@@ -36,20 +37,22 @@ export const HIDDEN = '';   // stands for every network that does not broadcast 
 /** Marks each network with its access point and whether it is ours. Done once,
  *  before filtering, so switching our main name off cannot turn our own guest
  *  network into a neighbour. */
-export function tag(survey) {
-  const all = survey.stops.flatMap(s => s.nets), mine = new Set(splitOwn(all, survey.ownNames).own.map(boxOf));
+export function tag(raw) {
+  const survey = match(raw), swept = sweeps(survey.heard ?? []);
+  const all = [...survey.stops, ...swept].flatMap(s => s.nets), mine = new Set(splitOwn(all, survey.ownNames).own.map(boxOf));
   const names = new Map(all.map(n => [n.bssid, n.ssid ?? HIDDEN]));
   const via = q => q.bssid ? { box: middle(q.bssid), name: names.get(q.bssid) } : {};
+  const marked = nets => nets.map(n => ({ ...n, box: boxOf(n), mine: mine.has(boxOf(n)) || survey.ownNames.includes(n.ssid) }));
   return {
     ...survey, live: survey.live.map(q => ({ ...q, ...via(q) })),
-    stops: survey.stops.map(s => ({ ...s, ...via(s), nets: s.nets.map(n => ({ ...n, box: boxOf(n), mine: mine.has(boxOf(n)) || survey.ownNames.includes(n.ssid) })) })),
+    stops: survey.stops.map(s => ({ ...s, ...via(s), nets: marked(s.nets) })), sweeps: swept.map(s => ({ ...s, sweep: true, nets: marked(s.nets) })),
   };
 }
 
 /** Everything that can be switched off, ours first, then strongest first. */
 export function sources(tagged) {
   const boxes = new Map(), names = new Map();
-  for (const s of tagged.stops) for (const n of s.nets) {
+  for (const s of [...tagged.stops, ...tagged.sweeps]) for (const n of s.nets) {
     for (const [map, key] of [[boxes, n.box], [names, n.ssid ?? HIDDEN]]) {
       const e = map.get(key) ?? { key, mine: false, rssi: -Infinity, bands: new Set(), names: new Set(), at: null };
       e.mine ||= n.mine; e.bands.add(n.band); if (n.ssid) e.names.add(n.ssid);
@@ -64,10 +67,11 @@ export function sources(tagged) {
 /** The survey as if the switched-off sources had not been there. Lag and speed
  *  readings go too when they were taken through a switched-off access point. */
 export function without(tagged, off) {
-  const link = q => !off.boxes.has(q.box) && !off.names.has(q.name);
+  const on = n => !off.boxes.has(n.box) && !off.names.has(n.ssid ?? HIDDEN), link = q => !off.boxes.has(q.box) && !off.names.has(q.name);
   return {
     ...tagged, live: tagged.live.filter(link),
-    stops: tagged.stops.map(s => ({ ...s, down: link(s) ? s.down : null, nets: s.nets.filter(n => !off.boxes.has(n.box) && !off.names.has(n.ssid ?? HIDDEN)) })),
+    stops: tagged.stops.map(s => ({ ...s, down: link(s) ? s.down : null, nets: s.nets.filter(on) })),
+    sweeps: tagged.sweeps.map(s => ({ ...s, nets: s.nets.filter(on) })),
   };
 }
 
