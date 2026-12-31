@@ -68,7 +68,7 @@ struct Controls: View {
             BandPicker(walk: walk)
             field("Your Wi-Fi names, separated by commas", $walk.ownNames)
             Picker("Speed test at stops", selection: $walk.speed) { ForEach(SpeedSource.allCases) { Text($0.label).tag($0) } }.pickerStyle(.menu)
-            if walk.speed == .internet { Text("Downloads up to 100 MB at each stop.").font(.caption).foregroundStyle(.secondary) }
+            if walk.speed == .internet { Text("Downloads up to about 150 MB at each stop.").font(.caption).foregroundStyle(.secondary) }
             if walk.speed == .iperf { field("iperf3 server address", $walk.server) }
         }
     }

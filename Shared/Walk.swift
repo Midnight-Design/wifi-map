@@ -348,16 +348,17 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         if solo, speed == .off { state.note = "Speed tests are off."; push(); return }
         guard joiner.placed(since: uptime - 5) else { missed("The phone lost its place. Look around slowly, then \(solo ? "test" : "scan") again here."); push(); return }
         let begin = uptime, mine = take; state.trouble = nil; state.scanFrom = joiner.clock.offset.map { begin + $0 }
-        holdEnds = uptime + radio.scanLasts + (speed == .off ? 0 : 3); state.holdLeft = Int(holdEnds - uptime)
+        holdEnds = uptime + radio.scanLasts + speed.lasts; state.holdLeft = Int(holdEnds - uptime)
         settle()
         let plan = ScanStep.plan([speed.lasts, radio.scanLasts, 0.8])
         func enter(_ i: Int) { state.step = plan[i]; stepBegan = uptime }
-        var down: Double?
+        var test = SpeedTest.Outcome()
         let through = radio.accessPoint
         // Cancelling, or redoing the room, while this waits hands the state to someone else.
         var stale: Bool { mine != take || survey == nil }
-        if speed != .off { enter(0); state.holdStill = solo ? "Speed test" : "Step 1 of 2: speed test"; push(); down = await SpeedTest.run(speed, server: server) }
+        if speed != .off { enter(0); state.holdStill = solo ? "Speed test" : "Step 1 of 2: speed test"; push(); test = await SpeedTest.run(speed, server: server) }
         guard !stale else { return }
+        let down = test.mbps
         if !solo { enter(1); state.holdStill = "\(speed == .off ? "" : "Step 2 of 2: ")listening on 2.4, 5 and 6 GHz"; push() }
         pinger?.pause(true)
         let nets = await radio.scan()
@@ -366,7 +367,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         pinger?.pause(state.paused)
         var saved = false
         defer { if !stale { state.scanned = ScanResult(id: plan[0].id, saved: saved); state.holdStill = nil; push(); sendSpots() } }
-        if solo, down == nil { missed("It did not finish. Check that Wi-Fi is on, then test again here."); return }
+        if solo, down == nil { missed(test.refused ? "The speed test server is busy. Wait a few minutes, then test again here." : "It did not finish. Check that Wi-Fi is on, then test again here."); return }
         guard let nets else { missed("The Mac heard nothing new. Stay here and scan again."); return }
         // Still busy until the scan has a place, so the walk cannot end without it.
         enter(2); state.holdStill = "Saving this spot"; holdEnds = uptime + 1; push()
@@ -382,7 +383,7 @@ final class Walk: NSObject, ObservableObject, CLLocationManagerDelegate {
         if rest == .moved { missed("You moved during it. Stand still and \(solo ? "test" : "scan") again here."); return }
         guard case let .at(spot) = rest else { missed("The phone lost its place. Hold it up, stay here and \(solo ? "test" : "scan") again."); return }
         survey?.stops.append(Stop(p: spot.array, nets: nets, down: down, bssid: through, t: begin))
-        state.note = solo ? "Saved: \(Int(down ?? 0)) Mbps." : speed != .off && down == nil ? "Scan saved, but the speed test did not work. \(summary(nets, nil))" : "Scan saved. \(summary(nets, down))"
+        state.note = solo ? "Saved: \(Int(down ?? 0)) Mbps." : speed != .off && down == nil ? "Scan saved, but \(test.refused ? "the speed test server is busy" : "the speed test did not work"). \(summary(nets, nil))" : "Scan saved. \(summary(nets, down))"
         saved = save()
     }
 

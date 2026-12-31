@@ -111,7 +111,7 @@ If you also use Docker Desktop, OrbStack makes itself the default for `docker`. 
 
 Everything stays on your devices. The two apps talk over the cable only, so your floor plan is never
 reachable from the Wi-Fi network. The one outside connection is the speed test, which downloads from
-Cloudflare and can be turned off. Setting up a USB adapter downloads Linux and its drivers once. The phone's lag test pings your own router.
+Apple's test server and can be turned off. Setting up a USB adapter downloads Linux and its drivers once. The phone's lag test pings your own router.
 
 A USB adapter picks up which devices talk to which access point, never what they say. Only devices on the
 networks you named are kept. Everyone else's are dropped before they reach the app.
